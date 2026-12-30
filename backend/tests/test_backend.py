@@ -1,0 +1,654 @@
+import ast
+import io
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+import config  # noqa: E402
+import database  # noqa: E402
+import image_storage  # noqa: E402
+import main  # noqa: E402
+from garment_processing import prepare_garment_inputs, resolve_engine, resolve_segmentation_free  # noqa: E402
+from human_parsing import extend_dress_skirt_mask, extend_untucked_upper_mask, refine_upper_shoulder_mask  # noqa: E402
+from preprocessing import preprocess_person_image, stitch_generated_result  # noqa: E402
+
+
+def _make_png_bytes(width: int = 240, height: int = 320, color=(40, 80, 120)) -> bytes:
+    buf = io.BytesIO()
+    Image.new("RGB", (width, height), color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class BackendApiTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp_path = Path(self._tmp.name)
+        self._orig = {
+            "uploads_dir": config.settings.uploads_dir,
+            "results_dir": config.settings.results_dir,
+            "masks_dir": config.settings.masks_dir,
+            "videos_dir": config.settings.videos_dir,
+            "tmp_dir": config.settings.tmp_dir,
+            "db_path": config.settings.db_path,
+        }
+        object.__setattr__(config.settings, "uploads_dir", tmp_path / "uploads")
+        object.__setattr__(config.settings, "results_dir", tmp_path / "results")
+        object.__setattr__(config.settings, "masks_dir", tmp_path / "masks")
+        object.__setattr__(config.settings, "videos_dir", tmp_path / "videos")
+        object.__setattr__(config.settings, "tmp_dir", tmp_path / "tmp")
+        object.__setattr__(config.settings, "db_path", tmp_path / "test.db")
+        image_storage.ALLOWED_KINDS["uploads"] = config.settings.uploads_dir
+        image_storage.ALLOWED_KINDS["results"] = config.settings.results_dir
+        image_storage.ALLOWED_KINDS["masks"] = config.settings.masks_dir
+        image_storage.ALLOWED_KINDS["videos"] = config.settings.videos_dir
+
+    def tearDown(self):
+        for key, val in self._orig.items():
+            object.__setattr__(config.settings, key, val)
+        image_storage.ALLOWED_KINDS["uploads"] = config.settings.uploads_dir
+        image_storage.ALLOWED_KINDS["results"] = config.settings.results_dir
+        image_storage.ALLOWED_KINDS["masks"] = config.settings.masks_dir
+        image_storage.ALLOWED_KINDS["videos"] = config.settings.videos_dir
+        self._tmp.cleanup()
+
+    def test_all_backend_and_core_python_files_parse_cleanly(self):
+        core_files = [
+            BACKEND_DIR / "idm_vton_core" / "src" / "tryon_pipeline.py",
+            BACKEND_DIR / "idm_vton_core" / "src" / "unet_hacked_tryon.py",
+            BACKEND_DIR / "idm_vton_core" / "src" / "unet_hacked_garmnet.py",
+            BACKEND_DIR / "idm_vton_core" / "utils_mask.py",
+            BACKEND_DIR / "idm_vton_core" / "apply_net.py",
+            BACKEND_DIR / "idm_vton_core" / "preprocess" / "humanparsing" / "run_parsing.py",
+            BACKEND_DIR / "idm_vton_core" / "preprocess" / "openpose" / "run_openpose.py",
+            BACKEND_DIR / "fashn_vton_core" / "fashn_vton" / "pipeline.py",
+            BACKEND_DIR / "fashn_vton_core" / "fashn_vton" / "tryon_mmdit.py",
+            BACKEND_DIR / "fashn_vton_core" / "fashn_vton" / "dwpose" / "wholebody.py",
+            BACKEND_DIR / "fashn_vton_core" / "fashn_human_parser" / "parser.py",
+        ]
+        py_files = list(BACKEND_DIR.glob("*.py")) + core_files
+        self.assertGreater(len(py_files), 15)
+        for py_file in py_files:
+            source = py_file.read_text(encoding="utf-8")
+            ast.parse(source, filename=str(py_file))
+
+    def test_health_reports_honest_hardware_status(self):
+        with TestClient(main.app) as client:
+            resp = client.get("/health")
+            self.assertEqual(resp.status_code, 200)
+            data = resp.json()
+            self.assertEqual(data["model_id"], "yisol/IDM-VTON")
+            self.assertEqual(data["fashn_model_id"], "fashn-ai/fashn-vton-1.5")
+            self.assertIn("hardware", data)
+            self.assertIn("checkpoints", data)
+            self.assertIn("CC BY-NC-SA 4.0", data["license"])
+            self.assertIn("FASHN VTON v1.5", data["license"])
+            if not data["hardware"]["cuda_available"]:
+                self.assertFalse(data["inference_ready"])
+                self.assertGreater(len(data["hardware"]["blocking_reasons"]), 0)
+
+    def test_try_on_and_video_validation_and_honest_unavailable_without_gpu(self):
+        with TestClient(main.app) as client:
+            png = _make_png_bytes()
+            bad_cat = client.post(
+                "/api/v1/try-on",
+                data={"category": "shoes", "garment_description": "sneakers"},
+                files={
+                    "person_image": ("person.png", png, "image/png"),
+                    "garment_image": ("garment.png", png, "image/png"),
+                },
+            )
+            self.assertEqual(bad_cat.status_code, 422)
+
+            bad_img = client.post(
+                "/api/v1/try-on",
+                data={"category": "upper_body", "garment_description": "black shirt"},
+                files={
+                    "person_image": ("person.png", b"not-an-image", "image/png"),
+                    "garment_image": ("garment.png", png, "image/png"),
+                },
+            )
+            self.assertEqual(bad_img.status_code, 400)
+
+            health = client.get("/health").json()
+            if not health["inference_ready"]:
+                resp = client.post(
+                    "/api/v1/try-on",
+                    data={
+                        "category": "upper_body",
+                        "garment_description": "Black oversized cotton shirt with full sleeves.",
+                    },
+                    files={
+                        "person_image": ("person.png", png, "image/png"),
+                        "garment_image": ("garment.png", png, "image/png"),
+                    },
+                )
+                self.assertEqual(resp.status_code, 503)
+                detail = resp.json()["detail"]
+                self.assertIn("blocking_reasons", detail)
+
+            if not health.get("fashn_ready"):
+                f_resp = client.post(
+                    "/api/v1/try-on",
+                    data={
+                        "category": "lower_body",
+                        "engine": "auto",
+                        "garment_description": "Black pleated mini skirt.",
+                    },
+                    files={
+                        "person_image": ("person.png", png, "image/png"),
+                        "garment_image": ("garment.png", png, "image/png"),
+                    },
+                )
+                self.assertEqual(f_resp.status_code, 503)
+                self.assertIn("FASHN VTON v1.5", f_resp.json()["detail"]["message"])
+
+            # Seed a stored result to test results, gallery, save, video 503, and delete
+            database.save_tryon_result(
+                result_id="res_api_1",
+                user_id="local_atelier_user",
+                person_image_id="p1",
+                garment_id="g1",
+                person_file="p1.png",
+                garment_file="g1.png",
+                result_file="r1.png",
+                mask_file="m1.png",
+                category="upper_body",
+                garment_description="White round-neck half-sleeve T-shirt.",
+                denoise_steps=30,
+                seed=42,
+            )
+            r_resp = client.get("/api/v1/results/res_api_1")
+            self.assertEqual(r_resp.status_code, 200)
+            self.assertEqual(r_resp.json()["result_id"], "res_api_1")
+
+            if not health["video_ready"]:
+                v_resp = client.post(
+                    "/api/v1/video/generate",
+                    json={"result_id": "res_api_1", "prompt": "Walk like a fashion runway model."},
+                )
+                self.assertEqual(v_resp.status_code, 503)
+
+    def test_preprocessing_and_garment_prompts(self):
+        wide_person = Image.new("RGB", (1200, 900), (200, 180, 160))
+        model_input, stitch = preprocess_person_image(wide_person, auto_crop=True)
+        self.assertEqual(model_input.size, (768, 1024))
+        self.assertTrue(stitch.enabled)
+        stitched = stitch_generated_result(model_input, stitch)
+        self.assertEqual(stitched.size, stitch.final_background.size)
+
+        garment = Image.new("RGB", (500, 500), (15, 15, 15))
+        prep = prepare_garment_inputs(
+            garment,
+            "upper_body",
+            "Black oversized cotton shirt with full sleeves.",
+        )
+        self.assertEqual(prep.garment_image.size, (768, 1024))
+        self.assertEqual(
+            prep.model_prompt,
+            "model is wearing Black oversized cotton shirt with full sleeves.",
+        )
+        self.assertEqual(
+            prep.cloth_prompt,
+            "a photo of Black oversized cotton shirt with full sleeves.",
+        )
+        self.assertEqual(resolve_engine("lower_body", "auto"), "fashn_vton_1_5")
+        self.assertEqual(resolve_engine("upper_body", "auto"), "idm_vton")
+        self.assertEqual(resolve_engine("dresses", "auto"), "idm_vton")
+        self.assertEqual(resolve_engine("lower_body", "idm_vton"), "idm_vton")
+        self.assertEqual(resolve_engine("upper_body", "fashn_vton_1_5"), "fashn_vton_1_5")
+        self.assertTrue(resolve_segmentation_free("lower_body", "auto"))
+        self.assertTrue(resolve_segmentation_free("dresses", "auto"))
+        self.assertTrue(resolve_segmentation_free("upper_body", "auto"))
+        self.assertTrue(resolve_segmentation_free("lower_body", "true"))
+        self.assertFalse(resolve_segmentation_free("lower_body", "false"))
+
+        import numpy as np
+
+        fashn_core_dir = str(Path(__file__).resolve().parents[1] / "fashn_vton_core")
+        if fashn_core_dir not in sys.path:
+            sys.path.insert(0, fashn_core_dir)
+
+        from fashn_human_parser import LABELS_TO_IDS
+        from fashn_vton.preprocessing.agnostic import create_clothing_agnostic_image
+        from fashn_vton_service import should_use_maskless_lower_body
+
+        person_seg = np.zeros((100, 100), dtype=np.int32)
+        person_seg[30:50, 35:65] = LABELS_TO_IDS["pants"]  # hips span=30, fg=30
+        person_seg[50:90, 35:45] = LABELS_TO_IDS["pants"]  # slim right calf
+        person_seg[50:90, 55:65] = LABELS_TO_IDS["pants"]  # slim left calf (calf_fg=20 < 30)
+
+        wide_seg = np.zeros((100, 100), dtype=np.int32)
+        wide_seg[30:50, 40:60] = LABELS_TO_IDS["pants"]    # narrow hips span=20, fg=20
+        wide_seg[50:90, 26:44] = LABELS_TO_IDS["pants"]    # wide right palazzo bell (18px)
+        wide_seg[50:90, 56:74] = LABELS_TO_IDS["pants"]    # wide left palazzo bell (18px, fg=36, span=48)
+
+        cargo_pants_seg = np.zeros((120, 80), dtype=np.int32)
+        cargo_pants_seg[10:105, 20:60] = LABELS_TO_IDS["pants"]
+        self.assertTrue(
+            should_use_maskless_lower_body(
+                person_seg=person_seg,
+                garment_seg=cargo_pants_seg,
+                garment_description="Fashion lower-body garment",
+            )
+        )
+
+        skirt_seg = np.zeros((120, 80), dtype=np.int32)
+        skirt_seg[15:75, 18:62] = LABELS_TO_IDS["skirt"]
+        # Slim/straight pants + skirt stays maskless (avoids 127-gray background halo)
+        self.assertTrue(
+            should_use_maskless_lower_body(
+                person_seg=person_seg,
+                garment_seg=skirt_seg,
+                garment_description="Fashion lower-body garment",
+            )
+        )
+        # Wide flared palazzo trousers + skirt engages masked trouser erasure
+        self.assertFalse(
+            should_use_maskless_lower_body(
+                person_seg=wide_seg,
+                garment_seg=skirt_seg,
+                garment_description="Fashion lower-body garment",
+            )
+        )
+        self.assertFalse(
+            should_use_maskless_lower_body(
+                person_seg=wide_seg,
+                garment_seg=cargo_pants_seg,
+                garment_description="Black pleated skirt",
+            )
+        )
+
+        # Studio image with diagonal leg silhouette: verify old trousers are erased without
+        # creating a huge (>36px) mask loop in the empty studio wall.
+        studio_seg = np.zeros((576, 576), dtype=np.int32)
+        studio_seg[120:260, 240:340] = LABELS_TO_IDS["top"]
+        for row in range(260, 500):
+            studio_seg[row, 250:282] = LABELS_TO_IDS["pants"]
+            x_right = 295 + int((row - 260) * 0.25)
+            studio_seg[row, x_right : x_right + 30] = LABELS_TO_IDS["pants"]
+
+        studio_img = np.full((576, 576, 3), 214, dtype=np.uint8)
+        agnostic = create_clothing_agnostic_image(
+            img_np=studio_img,
+            seg_pred=studio_seg,
+            labels_to_segment_indices=[5, 6, 7],
+            body_coverage="lower",
+            disable_masking=False,
+        )
+        self.assertEqual(int(agnostic[360, 260, 0]), 127)
+        self.assertEqual(int(agnostic[450, 200, 0]), 214)
+        self.assertEqual(int(agnostic[320, 420, 0]), 214)
+
+    def test_fashn_lower_body_masking_erases_pants_and_protects_hands_and_feet(self):
+        import numpy as np
+
+        fashn_root = BACKEND_DIR / "fashn_vton_core"
+        if str(fashn_root) not in sys.path:
+            sys.path.insert(0, str(fashn_root))
+        from fashn_vton.preprocessing.agnostic import create_clothing_agnostic_image
+
+        img = np.full((864, 576, 3), 220, dtype=np.uint8)  # bright studio wall background
+        # Wide A-stance trousers: narrow waist/hips (x=220..355), wider flared calves (x=175..235 and x=340..400)
+        img[350:470, 220:355] = 20
+        img[470:780, 175:235] = 20
+        img[470:780, 340:400] = 20
+        img[360:400, 175:200] = 190  # skin hand on hip
+        img[790:850, 170:405] = 15   # black boots/feet
+
+        seg = np.zeros((864, 576), dtype=np.uint8)
+        seg[350:470, 220:355] = 6  # pants hips
+        seg[470:780, 175:235] = 6  # right trouser leg
+        seg[470:780, 340:400] = 6  # left trouser leg
+        seg[360:400, 175:200] = 13  # hand near waist
+        seg[790:850, 170:405] = 15  # feet
+
+        ca = create_clothing_agnostic_image(
+            img_np=img.copy(),
+            seg_pred=seg,
+            labels_to_segment_indices=[5, 6, 7],
+            body_coverage="lower",
+            disable_masking=False,
+        )
+        # Both trouser legs AND the inter-leg gap are 127-gray so wide pants don't regenerate
+        self.assertEqual(int(ca[560, 205, 0]), 127)
+        self.assertEqual(int(ca[560, 290, 0]), 127)
+        self.assertEqual(int(ca[560, 370, 0]), 127)
+        # Tight ~4px anti-alias trouser edge is masked without painting 20px+ gray halos on studio wall
+        self.assertEqual(int(ca[560, 172, 0]), 127)
+        self.assertEqual(int(ca[560, 403, 0]), 127)
+        self.assertEqual(int(ca[560, 150, 0]), 220)
+        self.assertEqual(int(ca[560, 425, 0]), 220)
+        # Outer wall far beside narrow hips remains untouched (no rectangular wall wings)
+        self.assertEqual(int(ca[400, 130, 0]), 220)
+        self.assertEqual(int(ca[550, 110, 0]), 220)
+        # Hands and feet remain protected
+        self.assertEqual(int(ca[380, 185, 0]), 190)
+        self.assertEqual(int(ca[820, 285, 0]), 15)
+
+        # Regression: when FashnHumanParser mislabels middle dark trousers as dress (4) / top bleed (3),
+        # convexHull + below-waist dress inclusion must still mask thighs/calves while preserving tank top above waist
+        img_mis = img.copy()
+        img_mis[230:340, 240:335] = 25  # black tank top above waist
+        seg_mis = np.zeros((864, 576), dtype=np.uint8)
+        seg_mis[230:340, 240:335] = 3   # top above waist
+        seg_mis[350:395, 225:350] = 7   # belt at waist
+        seg_mis[395:450, 245:330] = 3   # top bleeding onto black high-waisted trouser front
+        seg_mis[450:710, 185:240] = 4   # right leg mislabeled as dress
+        seg_mis[450:710, 335:390] = 4   # left leg mislabeled as dress
+        seg_mis[710:780, 175:235] = 6   # right ankle cuff as pants
+        seg_mis[710:780, 340:400] = 6   # left ankle cuff as pants
+        seg_mis[790:850, 170:405] = 15  # feet
+
+        ca_mis = create_clothing_agnostic_image(
+            img_np=img_mis,
+            seg_pred=seg_mis,
+            labels_to_segment_indices=[5, 6, 7],
+            body_coverage="lower",
+            disable_masking=False,
+        )
+        self.assertEqual(int(ca_mis[280, 285, 0]), 25)   # tank top above waist stays intact
+        self.assertEqual(int(ca_mis[420, 285, 0]), 127)  # top bleed below belt erased cleanly
+        self.assertEqual(int(ca_mis[580, 210, 0]), 127)  # dress-mislabeled middle thigh/shin erased
+        self.assertEqual(int(ca_mis[580, 290, 0]), 127)  # inter-leg gap bridged cleanly
+        self.assertEqual(int(ca_mis[400, 145, 0]), 220)  # outer wall beside narrow hips untouched
+        self.assertEqual(int(ca_mis[820, 285, 0]), 15)   # shoes untouched
+
+    def test_refine_upper_shoulder_mask_covers_sleeveless_shoulder_skin(self):
+        import numpy as np
+
+        parse_arr = np.zeros((512, 384), dtype=np.uint8)
+        # Bare shoulder arms=14/15 + neck=18 around trapezius above tank-top
+        parse_arr[110:155, 115:165] = 14
+        parse_arr[110:155, 220:270] = 15
+        parse_arr[105:140, 170:215] = 18
+        # Hair=2 on inner shoulder edge and face=11 above must remain protected
+        parse_arr[60:110, 170:215] = 11
+        parse_arr[90:150, 160:170] = 2
+        model_parse = Image.fromarray(parse_arr)
+
+        # Base mask simulates utils_mask missing shoulder skin strips between hair and deltoids
+        base_mask = Image.fromarray(np.zeros((512, 384), dtype=np.uint8))
+        pts = [[0.0, 0.0]] * 18
+        pts[1] = [192.0, 120.0]  # neck
+        pts[2] = [130.0, 145.0]  # right shoulder
+        pts[3] = [110.0, 235.0]  # right elbow
+        pts[4] = [105.0, 320.0]  # right wrist (far below shoulder)
+        pts[5] = [254.0, 145.0]  # left shoulder
+        pts[6] = [274.0, 235.0]  # left elbow
+        pts[7] = [279.0, 320.0]  # left wrist
+
+        refined = np.array(
+            refine_upper_shoulder_mask(
+                base_mask,
+                "upper_body",
+                model_parse,
+                {"pose_keypoints_2d": [c for pt in pts for c in pt]},
+            )
+        )
+        # Bare shoulder strips are now masked (255), while face & hair stay unmasked (0)
+        self.assertEqual(int(refined[125, 140]), 255)
+        self.assertEqual(int(refined[125, 245]), 255)
+        self.assertEqual(int(refined[80, 192]), 0)
+        self.assertEqual(int(refined[120, 165]), 0)
+
+    def test_extend_untucked_upper_mask_covers_high_waist_and_skips_cropped_prompt(self):
+        import numpy as np
+
+        parse_arr = np.zeros((512, 384), dtype=np.uint8)
+        # Crop top ends at y=195; high-waisted jeans span y=200..430
+        parse_arr[140:195, 145:240] = 4
+        parse_arr[200:430, 140:245] = 6
+        model_parse = Image.fromarray(parse_arr)
+
+        base_arr = np.zeros((512, 384), dtype=np.uint8)
+        base_arr[140:195, 145:240] = 255
+        base_mask = Image.fromarray(base_arr)
+
+        pts = [[0.0, 0.0]] * 18
+        pts[2] = [140.0, 130.0]   # right shoulder
+        pts[5] = [244.0, 130.0]   # left shoulder
+        pts[8] = [165.0, 255.0]   # right hip
+        pts[11] = [219.0, 255.0]  # left hip
+        kp = {"pose_keypoints_2d": [c for pt in pts for c in pt]}
+
+        extended = np.array(
+            extend_untucked_upper_mask(
+                base_mask,
+                "upper_body",
+                model_parse,
+                kp,
+                garment_description="Charcoal grey button-up shirt worn untucked",
+                allow_untucked=True,
+            )
+        )
+        # Waistband region at y=220..260 is now unmasked (255), while lower jeans stay untouched (0)
+        self.assertEqual(int(extended[230, 192]), 255)
+        self.assertEqual(int(extended[258, 192]), 255)
+        self.assertEqual(int(extended[340, 192]), 0)
+
+        cropped = np.array(
+            extend_untucked_upper_mask(
+                base_mask,
+                "upper_body",
+                model_parse,
+                kp,
+                garment_description="Green ribbed crop top",
+                allow_untucked=True,
+            )
+        )
+        self.assertEqual(int(cropped[230, 192]), 0)
+
+        # Waist-up cropped shot where OpenPose hips [8]/[11] are cut off off-frame
+        waist_up_parse = np.zeros((512, 384), dtype=np.uint8)
+        waist_up_parse[240:400, 120:265] = 4  # crop top ends at y=400
+        waist_up_parse[405:512, 115:270] = 6  # high-waisted jeans visible at y=405..512
+        waist_up_mask = np.zeros((512, 384), dtype=np.uint8)
+        waist_up_mask[240:400, 120:265] = 255
+        wu_pts = [[0.0, 0.0]] * 18
+        wu_pts[2] = [110.0, 235.0]  # right shoulder
+        wu_pts[5] = [274.0, 235.0]  # left shoulder (sh_w=164 -> est_hip ~ 478)
+        wu_extended = np.array(
+            extend_untucked_upper_mask(
+                Image.fromarray(waist_up_mask),
+                "upper_body",
+                Image.fromarray(waist_up_parse),
+                {"pose_keypoints_2d": [c for pt in wu_pts for c in pt]},
+                garment_description="Fashion upper-body garment",
+                allow_untucked=True,
+            )
+        )
+        self.assertEqual(int(wu_extended[440, 192]), 255)
+        self.assertEqual(int(wu_extended[508, 192]), 0)
+
+    def test_database_and_gallery_lifecycle(self):
+        database.init_db()
+        database.save_tryon_result(
+            result_id="res_test_1",
+            user_id="local_atelier_user",
+            person_image_id="p1",
+            garment_id="g1",
+            person_file="p1.png",
+            garment_file="g1.png",
+            result_file="r1.png",
+            mask_file="m1.png",
+            category="upper_body",
+            garment_description="White round-neck half-sleeve T-shirt.",
+            denoise_steps=30,
+            seed=42,
+        )
+        gallery = database.list_gallery()
+        self.assertEqual(len(gallery), 1)
+        self.assertFalse(gallery[0]["is_saved"])
+
+        updated = database.set_result_saved("res_test_1", True)
+        self.assertTrue(updated["is_saved"])
+        self.assertEqual(len(database.list_gallery(saved_only=True)), 1)
+
+        deleted = database.delete_result("res_test_1")
+        self.assertIsNotNone(deleted)
+        self.assertEqual(database.list_gallery(), [])
+
+    def test_wan_video_worker_geometry_and_frame_snapping(self):
+        import video_generation
+        import wan_video_worker
+
+        w, h = wan_video_worker._snap_dimensions(768, 1024)
+        self.assertEqual((w, h), (704, 928))
+        self.assertEqual(w % 32, 0)
+        self.assertEqual(h % 32, 0)
+
+        w_land, h_land = wan_video_worker._snap_dimensions(1280, 720)
+        self.assertEqual(w_land % 32, 0)
+        self.assertEqual(h_land % 32, 0)
+        self.assertGreater(w_land, h_land)
+
+        self.assertEqual(wan_video_worker._snap_num_frames(49), 49)
+        self.assertEqual(wan_video_worker._snap_num_frames(50), 49)
+        self.assertEqual(wan_video_worker._snap_num_frames(33), 33)
+        self.assertEqual((wan_video_worker._snap_num_frames(40) - 1) % 4, 0)
+        self.assertEqual(wan_video_worker._prompt_clean("  Walk   like &amp; pose  "), "Walk like & pose")
+        self.assertIn("preserve exact face identity", wan_video_worker._build_fashion_prompt("Walk forward"))
+        self.assertTrue(callable(video_generation._resolve_wan_model_source))
+
+    def test_idm_vton_service_reloads_when_unloaded_for_fashn(self):
+        import contextlib
+        import types
+        from unittest import mock
+
+        import idm_vton_service
+
+        database.init_db()
+        job_id = "job_reload_idm_1"
+        database.create_job(job_id, "try_on", "Queued", engine="yisol/IDM-VTON")
+
+        reloaded = {"called": False}
+
+        def fake_prepare():
+            reloaded["called"] = True
+            # Verify reload succeeded then abort before GPU pipeline tensors run
+            fake_registry.loaded = True
+            fake_registry.pipe = object()
+            database.request_job_cancel(job_id)
+
+        fake_registry = types.SimpleNamespace(
+            loaded=False,
+            pipe=None,
+            unloaded_for_fashn=True,
+            load_error=None,
+            gpu_lock=contextlib.nullcontext(),
+            prepare_for_inference=fake_prepare,
+        )
+
+        # Fake torch / torchvision / util.pipeline imports inside _run_tryon_pipeline_job
+        fake_util_pipeline = types.SimpleNamespace(torch_gc=lambda: None)
+        fake_util_pkg = types.SimpleNamespace(pipeline=fake_util_pipeline)
+        with (
+            mock.patch.object(idm_vton_service, "model_registry", fake_registry),
+            mock.patch.dict(
+                sys.modules,
+                {
+                    "torch": types.SimpleNamespace(),
+                    "torchvision": types.SimpleNamespace(transforms=types.SimpleNamespace()),
+                    "util": fake_util_pkg,
+                    "util.pipeline": fake_util_pipeline,
+                },
+            ),
+        ):
+            idm_vton_service._run_tryon_pipeline_job(
+                job_id=job_id,
+                user_id="u1",
+                person_image_id="p1",
+                garment_image_id="g1",
+                garment_id="gar1",
+                person_file="p1.png",
+                garment_file="g1.png",
+                person_pil=Image.new("RGB", (128, 128), (200, 200, 200)),
+                garment_pil=Image.new("RGB", (128, 128), (20, 20, 20)),
+                category="upper_body",
+                garment_description="Black t-shirt",
+                denoise_steps=20,
+                seed=42,
+                randomize_seed=False,
+                auto_mask=True,
+                auto_crop=True,
+                allow_untucked=True,
+            )
+
+        self.assertTrue(reloaded["called"])
+        job = database.get_job(job_id)
+        self.assertNotIn("pipeline is not loaded", job.get("error") or "")
+
+    def test_extend_dress_skirt_mask_bridges_jeans_gap_and_protects_shoes_and_hands(self):
+        import numpy as np
+
+        parse_arr = np.zeros((512, 384), dtype=np.uint8)
+        parse_arr[115:165, 145:240] = 4   # crop top
+        # exposed belly midriff at y=165..210 stays 0/skin
+        parse_arr[210:445, 138:178] = 6   # right blue jeans leg
+        parse_arr[210:445, 206:246] = 6   # left blue jeans leg (28px gap x=178..206 between legs)
+        parse_arr[445:468, 145:172] = 12  # right shin/ankle above sneaker
+        parse_arr[445:468, 212:238] = 13  # left shin/ankle above sneaker
+        parse_arr[468:500, 142:176] = 9   # right white sneaker
+        parse_arr[468:500, 210:244] = 10  # left white sneaker
+        parse_arr[45:105, 168:216] = 11   # head/face
+
+        base_mask = np.zeros((512, 384), dtype=np.uint8)
+        base_mask[115:165, 145:240] = 255
+        base_mask[210:445, 138:178] = 255
+        base_mask[210:445, 206:246] = 255
+
+        pts = [[0.0, 0.0]] * 18
+        pts[2] = [142.0, 118.0]  # r_shoulder
+        pts[3] = [115.0, 185.0]  # r_elbow
+        pts[4] = [112.0, 250.0]  # r_wrist beside hip
+        pts[5] = [242.0, 118.0]  # l_shoulder
+        pts[6] = [268.0, 185.0]  # l_elbow
+        pts[7] = [272.0, 250.0]  # l_wrist beside hip
+        pts[8] = [156.0, 225.0]  # r_hip
+        pts[11] = [228.0, 225.0]  # l_hip
+
+        out = np.array(
+            extend_dress_skirt_mask(
+                Image.fromarray(base_mask),
+                "dresses",
+                Image.fromarray(parse_arr),
+                {"pose_keypoints_2d": [c for pt in pts for c in pt]},
+                garment_description="One-piece fashion dress",
+            )
+        )
+        # Inter-leg gap at thigh & shin is filled (no jumpsuit leg split)
+        self.assertEqual(int(out[290, 192]), 255)
+        self.assertEqual(int(out[410, 192]), 255)
+        # Midriff belly between crop top & jeans is bridged into dress torso
+        self.assertEqual(int(out[185, 192]), 255)
+        # Shins above sneakers are masked so knee/midi dresses can render bare lower legs
+        self.assertEqual(int(out[455, 160]), 255)
+        self.assertEqual(int(out[455, 192]), 255)
+        # White sneakers, hands near hips, and head stay unmasked
+        self.assertEqual(int(out[485, 160]), 0)
+        self.assertEqual(int(out[250, 112]), 0)
+        self.assertEqual(int(out[75, 192]), 0)
+
+        # Explicit jumpsuit request skips inter-leg skirt apron bridging
+        js = np.array(
+            extend_dress_skirt_mask(
+                Image.fromarray(base_mask),
+                "dresses",
+                Image.fromarray(parse_arr),
+                {"pose_keypoints_2d": [c for pt in pts for c in pt]},
+                garment_description="Black fitted jumpsuit",
+            )
+        )
+        self.assertEqual(int(js[410, 192]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

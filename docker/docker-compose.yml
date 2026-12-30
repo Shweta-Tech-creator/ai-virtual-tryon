@@ -1,0 +1,31 @@
+services:
+  idm-vton-api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.gpu
+    container_name: idm_vton_api
+    ports:
+      - "8000:8000"
+    environment:
+      - IDM_VTON_HOST=0.0.0.0
+      - IDM_VTON_PORT=8000
+      - IDM_VTON_MODELS_DIR=/app/models
+      - IDM_VTON_CKPT_DIR=/app/models/ckpt
+      - IDM_VTON_STORAGE_DIR=/app/storage
+      - IDM_VTON_LOW_VRAM=true
+      # Set IDM_VTON_LOAD_MODE=4bit for 8-12 GB NVIDIA GPUs; leave empty for 16-24+ GB GPUs
+      - IDM_VTON_LOAD_MODE=
+      - IDM_VTON_FIXED_VAE=true
+      - IDM_VTON_PRELOAD=true
+      - WAN_PRELOAD=false
+    volumes:
+      - ../models:/app/models
+      - ../storage:/app/storage
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped

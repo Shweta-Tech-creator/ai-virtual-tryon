@@ -1,0 +1,41 @@
+# Python 3.10+ FastAPI + IDM-VTON + optional Wan 2.2 backend dependencies
+fastapi>=0.110.0
+uvicorn[standard]>=0.29.0
+python-multipart>=0.0.9
+pydantic>=2.6.0
+pillow>=9.4.0,<12.0.0
+opencv-python>=4.7.0.72
+numpy>=1.24.4,<2.0.0
+scipy>=1.10.1
+scikit-image>=0.21.0
+matplotlib>=3.7.4
+tqdm>=4.64.1
+einops==0.7.0
+onnxruntime>=1.16.2
+omegaconf>=2.3.0
+fvcore>=0.1.5
+cloudpickle>=2.2.1
+pycocotools>=2.0.7
+av>=11.0.0
+basicsr>=1.4.2
+psutil>=5.9.8
+
+# Core Deep Learning / Hugging Face stack (tested IDM-VTON versions)
+torch>=2.1.0
+torchvision>=0.16.0
+diffusers==0.25.1
+transformers==4.41.1
+accelerate==0.29.3
+huggingface_hub==0.25.2
+safetensors>=0.4.2
+peft==0.10.0
+
+# Optional CUDA 4-bit/8-bit low-VRAM quantization (Linux/Windows NVIDIA CUDA only)
+# bitsandbytes>=0.43.0
+
+# DensePose dependency (install from source against matching torch/CUDA ABI):
+# pip install --no-build-isolation 'git+https://github.com/facebookresearch/detectron2.git'
+
+# Testing
+pytest>=8.0.0
+httpx>=0.27.0

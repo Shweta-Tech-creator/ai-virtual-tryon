@@ -1,0 +1,256 @@
+"""Clothing-agnostic image creation."""
+
+import logging
+from typing import List, Optional
+
+import numpy as np
+from fashn_human_parser import BODY_COVERAGE_TO_LABELS, IDENTITY_LABELS, LABELS_TO_IDS
+
+from ..utils.logger import setup_logger
+from .masks import asymmetric_dilate_mask, create_bounded_mask, create_contour_following_mask, dilate_mask
+
+# Re-export constants from fashn_human_parser for convenience
+FASHN_LABELS_TO_IDS = LABELS_TO_IDS
+BODY_COVERAGE_TO_FASHN_LABELS = BODY_COVERAGE_TO_LABELS
+IDENTITY_FASHN_LABELS = tuple(IDENTITY_LABELS)
+
+
+def _default(val, default_val):
+    """Return val if not None, else default_val (or call it if callable)."""
+    if val is not None:
+        return val
+    return default_val() if callable(default_val) else default_val
+
+
+def _create_hybrid_contour_bounded_mask(
+    contour_mask: np.ndarray,
+    bounded_mask: np.ndarray,
+    min_distance_threshold: float = 100.0,
+    logger: Optional[logging.Logger] = None,
+    baseline_height: float = 864.0,
+) -> np.ndarray:
+    """
+    Create hybrid mask by removing over-aggressive bounded expansions.
+
+    Combines contour-following and bounding-box masks, removing pixels from
+    the bounded mask that are too far from the contour mask.
+
+    Args:
+        contour_mask: Precise contour-following mask
+        bounded_mask: More aggressive bounded box mask
+        min_distance_threshold: Max distance from contour for bounded pixels (at baseline height)
+        logger: Optional logger instance
+        baseline_height: Reference height for scaling threshold
+
+    Returns:
+        Hybrid mask with over-aggressive bounded pixels removed
+    """
+    import cv2
+
+    logger = _default(logger, lambda: setup_logger("hybrid_mask"))
+
+    # Scale threshold based on image height
+    height_scale = contour_mask.shape[0] / baseline_height
+    scaled_threshold = min_distance_threshold * height_scale
+
+    if scaled_threshold <= 0:
+        logger.debug("scaled_threshold<=0, returning pure contour mask")
+        return contour_mask
+
+    hybrid_mask = bounded_mask.copy()
+
+    # Find pixels in bounded but not in contour (potential over-expansion)
+    bounded_extra = bounded_mask & ~contour_mask
+
+    if not np.any(bounded_extra):
+        logger.debug("No extra pixels in bounded mask, returning bounded mask")
+        return bounded_mask
+
+    # Compute distance from bounded extra pixels to nearest contour mask pixel
+    distance_from_contour = cv2.distanceTransform(
+        (~contour_mask).astype(np.uint8), cv2.DIST_L2, 5
+    )
+
+    # Remove pixels too far from contour
+    bounded_extra_coords = np.where(bounded_extra)
+    extra_distances = distance_from_contour[bounded_extra]
+    remove_mask = extra_distances > scaled_threshold
+    remove_coords = (bounded_extra_coords[0][remove_mask], bounded_extra_coords[1][remove_mask])
+
+    hybrid_mask[remove_coords] = False
+
+    return hybrid_mask
+
+
+def create_garment_image(
+    img_np: np.ndarray,
+    seg_pred: np.ndarray,
+    labels_to_segment_indices: List[int],
+    mask_value: int = 127,
+    disable_masking: bool = False,
+) -> np.ndarray:
+    """
+    Create garment image with optional masking.
+
+    Masks out regions not belonging to the specified garment labels.
+
+    Args:
+        img_np: Input image array (will be modified in-place)
+        seg_pred: Segmentation prediction array
+        labels_to_segment_indices: List of label indices to keep
+        mask_value: Value to fill masked regions (default: 127 gray)
+        disable_masking: If True, return image unchanged
+
+    Returns:
+        Processed garment image array
+    """
+    if not disable_masking:
+        selected_labels_mask = np.isin(seg_pred, labels_to_segment_indices)
+        img_np[~selected_labels_mask] = mask_value
+
+    return img_np
+
+
+def create_clothing_agnostic_image(
+    img_np: np.ndarray,
+    seg_pred: np.ndarray,
+    labels_to_segment_indices: List[int],
+    body_coverage: str,
+    mask_value: int = 127,
+    disable_masking: bool = False,
+    min_distance_threshold: float = 100.0,
+    baseline_height: float = 864.0,
+    mask_limbs: bool = True,
+    logger: Optional[logging.Logger] = None,
+    person_pose: Optional[dict] = None,
+) -> np.ndarray:
+    """
+    Create clothing-agnostic image using FASHN v1.5's trained 127-gray sentinel mask.
+
+    For `body_coverage == "lower"`, uses a convex hull over the lower-body contour so:
+    1. Separate legs AND any vertical segmentation gaps (e.g. dark wide-leg trousers mislabeled
+       as "dress" at mid-calf by FashnHumanParser) merge into one continuous apron.
+    2. Outer edges taper along the body silhouette instead of projecting rectangular gray wings
+       onto studio walls beside narrow hips.
+    """
+    _ = person_pose
+    logger = _default(logger, lambda: setup_logger("clothing_agnostic"))
+
+    if disable_masking:
+        return img_np
+
+    height_scale = seg_pred.shape[0] / baseline_height
+    logger.debug(f"Height scale factor: {height_scale:.3f} (height: {seg_pred.shape[0]})")
+
+    labels_ids_dict = FASHN_LABELS_TO_IDS.copy()
+    if mask_limbs:
+        if body_coverage in ("full", "upper"):
+            labels_to_segment_indices += [labels_ids_dict["arms"], labels_ids_dict["torso"]]
+        if body_coverage in ("full", "lower"):
+            labels_to_segment_indices += [labels_ids_dict["legs"]]
+
+    mask = np.isin(seg_pred, labels_to_segment_indices)
+    lower_cloth_mask = np.isin(
+        seg_pred,
+        [labels_ids_dict["skirt"], labels_ids_dict["pants"], labels_ids_dict["belt"]],
+    )
+    if body_coverage == "lower":
+        # Dark top + wide dark trousers often cause FashnHumanParser to label calves/thighs as "dress".
+        # Capture any "dress" pixels at or below the waist anchor so the trousers are fully erased.
+        lower_rows = np.where(lower_cloth_mask.sum(axis=1) >= 8)[0]
+        y_waist_anchor = int(lower_rows[0]) if len(lower_rows) else int(round(0.45 * seg_pred.shape[0]))
+        dress_mask = seg_pred == labels_ids_dict["dress"]
+        if np.any(dress_mask):
+            ys_grid = np.arange(seg_pred.shape[0])[:, None]
+            mask = mask | (dress_mask & (ys_grid >= y_waist_anchor))
+
+    if not np.any(mask):
+        return img_np
+
+    scaled_buffer_kernel = max(1, int(4 * height_scale))
+    buffer_mask = dilate_mask(mask, kernel=(scaled_buffer_kernel, scaled_buffer_kernel))
+
+    if body_coverage == "lower":
+        import cv2
+
+        # 1) Fill strictly between left & right leg edges per row so wide A-stance inner
+        #    leg gaps erase completely without flaring hip borders out into empty walls.
+        bridged_mask = mask.copy()
+        for row_idx in np.where(mask.any(axis=1))[0]:
+            cols = np.where(mask[row_idx])[0]
+            if cols.size >= 2:
+                bridged_mask[row_idx, int(cols[0]) : int(cols[-1]) + 1] = True
+
+        # 2) Bridge short vertical cutouts (e.g., belt/waist "top" label bleed) vertically
+        #    without widening the horizontal silhouette.
+        v_close_h = max(15, int(round(72 * height_scale)) | 1)
+        bridged_mask = cv2.morphologyEx(
+            bridged_mask.astype(np.uint8),
+            cv2.MORPH_CLOSE,
+            np.ones((v_close_h, 3), dtype=np.uint8),
+        ).astype(bool)
+
+        # 3) Keep outer dilation tight (~4*height_scale px, within MMDiT's 12px patch) so
+        #    dark trouser edges erase cleanly without painting 127-gray halos on studio walls.
+        edge_pad = max(3, int(round(9 * height_scale)) | 1)
+        contour_mask = dilate_mask(bridged_mask, kernel=(edge_pad, edge_pad))
+        ca_mask = asymmetric_dilate_mask(
+            contour_mask,
+            right=0,
+            left=0,
+            up=max(1, int(round(2 * height_scale))),
+            down=max(2, int(round(6 * height_scale))),
+        )
+    else:
+        bounded_mask = create_bounded_mask(mask)
+        scaled_brush_radius = max(1, int(18 * height_scale))
+        contour_mask = create_contour_following_mask(mask, brush_radius=scaled_brush_radius)
+        ca_mask = _create_hybrid_contour_bounded_mask(
+            contour_mask, bounded_mask, logger=logger, min_distance_threshold=min_distance_threshold
+        )
+        ca_mask = asymmetric_dilate_mask(
+            ca_mask,
+            right=int(33 * height_scale),
+            left=int(33 * height_scale),
+            up=int(16 * height_scale),
+            down=int(16 * height_scale),
+        )
+
+    identity_ids = [labels_ids_dict[label] for label in IDENTITY_FASHN_LABELS]
+    if body_coverage == "upper":
+        identity_ids.append(labels_ids_dict["legs"])
+    elif body_coverage == "lower":
+        identity_ids.append(labels_ids_dict["arms"])
+
+    exclusion_mask = np.isin(seg_pred, identity_ids)
+    if body_coverage in ("full", "upper", "lower"):
+        hands_mask = seg_pred == labels_ids_dict["hands"]
+        exclusion_mask = exclusion_mask | hands_mask
+    if body_coverage in ("full", "lower"):
+        feet_mask = seg_pred == labels_ids_dict["feet"]
+        exclusion_mask = exclusion_mask | feet_mask
+        if body_coverage == "lower":
+            # Protect the upper garment strictly above the waist so dark-outfit "top" bleed onto
+            # high-waisted pants never blocks erasing existing pants below the waistline.
+            lower_rows = np.where(lower_cloth_mask.sum(axis=1) >= 8)[0]
+            all_rows = np.where(mask.sum(axis=1) >= 8)[0]
+            y_top_limit = (
+                int(lower_rows[0])
+                if len(lower_rows)
+                else (int(all_rows[0]) if len(all_rows) else int(np.where(mask)[0].min()))
+            )
+            top_mask = seg_pred == labels_ids_dict["top"]
+            if np.any(top_mask):
+                ys_grid = np.arange(seg_pred.shape[0])[:, None]
+                exclusion_mask = exclusion_mask | (
+                    top_mask & (ys_grid <= y_top_limit + max(2, int(3 * height_scale)))
+                )
+
+    if body_coverage == "lower":
+        # Guarantee detected lower-garment/leg pixels stay erased while hands/feet/top stay protected
+        final_mask = mask | ((buffer_mask | ca_mask) & ~exclusion_mask)
+    else:
+        final_mask = buffer_mask | (ca_mask & ~exclusion_mask)
+    img_np[final_mask] = mask_value
+
+    return img_np
