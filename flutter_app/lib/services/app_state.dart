@@ -519,7 +519,7 @@ class AppState extends ChangeNotifier {
       case GarmentCategory.lowerBody:
         return 'Fashion lower-body garment';
       case GarmentCategory.dresses:
-        return 'One-piece fashion dress';
+        return 'Fashion dress';
     }
   }
 

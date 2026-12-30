@@ -17,7 +17,7 @@ FASHN_CATEGORY_MAP = {
 DEFAULT_CATEGORY_DESCRIPTIONS = {
     "upper_body": "fashion upper-body garment",
     "lower_body": "fashion lower-body garment",
-    "dresses": "one-piece fashion dress",
+    "dresses": "fashion dress",
 }
 
 
@@ -46,11 +46,11 @@ def validate_engine(engine: str) -> str:
 
 
 def resolve_engine(category: str, requested_engine: str) -> str:
-    """Route lower_body (bottom wear) to FASHN VTON v1.5 by default when engine='auto'."""
+    """Route lower_body and dresses to FASHN VTON v1.5 by default when engine='auto'."""
     valid_cat = validate_category(category)
     valid_engine = validate_engine(requested_engine)
     if valid_engine == "auto":
-        return "fashn_vton_1_5" if valid_cat == "lower_body" else "idm_vton"
+        return "fashn_vton_1_5" if valid_cat in ("lower_body", "dresses") else "idm_vton"
     return valid_engine
 
 

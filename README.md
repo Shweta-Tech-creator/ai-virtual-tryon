@@ -1,6 +1,6 @@
 # AI Virtual Try-On & Fashion Video Studio (IDM-VTON + FASHN v1.5 + Wan 2.2)
 
-Complete cross-platform Flutter application and FastAPI Python AI backend integrating **IDM-VTON** ([FurkanGozukara/IDM-VTON](https://github.com/FurkanGozukara/IDM-VTON), [yisol/IDM-VTON](https://huggingface.co/yisol/IDM-VTON)) for upper-body & dresses, **FASHN VTON v1.5** ([fashn-AI/fashn-vton-1.5](https://github.com/fashn-AI/fashn-vton-1.5), [fashn-ai/fashn-vton-1.5](https://huggingface.co/fashn-ai/fashn-vton-1.5)) maskless pixel-space MMDiT for bottom wear (`lower_body` by default), and optional open-source **Wan 2.2** image-to-video generation (`Wan-AI/Wan2.2-TI2V-5B`).
+Complete cross-platform Flutter application and FastAPI Python AI backend integrating **IDM-VTON** ([FurkanGozukara/IDM-VTON](https://github.com/FurkanGozukara/IDM-VTON), [yisol/IDM-VTON](https://huggingface.co/yisol/IDM-VTON)) for upper-body clothing, **FASHN VTON v1.5** ([fashn-AI/fashn-vton-1.5](https://github.com/fashn-AI/fashn-vton-1.5), [fashn-ai/fashn-vton-1.5](https://huggingface.co/fashn-ai/fashn-vton-1.5)) pixel-space MMDiT for bottom wear & dresses (`lower_body` & `dresses` by default), and optional open-source **Wan 2.2** image-to-video generation (`Wan-AI/Wan2.2-TI2V-5B`).
 
 ---
 

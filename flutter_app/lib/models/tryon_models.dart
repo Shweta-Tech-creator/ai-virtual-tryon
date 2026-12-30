@@ -22,7 +22,7 @@ enum GarmentCategory {
 }
 
 enum TryOnEngine {
-  auto('auto', 'Auto', 'IDM-VTON for tops/dresses • FASHN v1.5 for bottoms'),
+  auto('auto', 'Auto', 'IDM-VTON for tops • FASHN v1.5 for bottoms & dresses'),
   idmVton('idm_vton', 'IDM-VTON', 'yisol/IDM-VTON SDXL dual-UNet pipeline'),
   fashnV15('fashn_vton_1_5', 'FASHN v1.5', 'fashn-ai/fashn-vton-1.5 pixel-space MMDiT (maskless)');
 
@@ -34,7 +34,9 @@ enum TryOnEngine {
 
   TryOnEngine resolveForCategory(GarmentCategory category) {
     if (this != TryOnEngine.auto) return this;
-    return category == GarmentCategory.lowerBody ? TryOnEngine.fashnV15 : TryOnEngine.idmVton;
+    return (category == GarmentCategory.lowerBody || category == GarmentCategory.dresses)
+        ? TryOnEngine.fashnV15
+        : TryOnEngine.idmVton;
   }
 
   static String displayNameFromBackend(String? backendEngine) {

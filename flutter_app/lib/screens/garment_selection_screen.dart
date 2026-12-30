@@ -45,7 +45,7 @@ class GarmentSelectionScreen extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(
-          'Upload a clean clothing product image and pick the target category. Upper-body & dresses use IDM-VTON; lower-body items automatically route to FASHN v1.5 (configurable next).',
+          'Upload a clean clothing product image and pick the target category. Upper-body uses IDM-VTON; lower-body & dresses automatically route to FASHN v1.5 (configurable next).',
           style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                 color: cs.onSurface.withValues(alpha: 0.7),
               ),

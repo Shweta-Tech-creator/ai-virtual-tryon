@@ -6,6 +6,7 @@ import uuid
 import database
 from config import settings
 from garment_processing import (
+    DEFAULT_CATEGORY_DESCRIPTIONS,
     FASHN_CATEGORY_MAP,
     resolve_segmentation_free,
     validate_category,
@@ -132,6 +133,28 @@ def should_use_maskless_lower_body(
     return not _person_has_wide_flared_trousers(person_seg)
 
 
+def should_use_maskless_dress(person_seg: np.ndarray) -> bool:
+    """
+    Decide whether auto-mode dresses (one-pieces) try-on should run maskless (True)
+    or erase existing clothes first (False).
+
+    When the person wears pants/jeans/trousers or a bulky/long dress or skirt, maskless
+    generation can retain trouser silhouettes underneath a shorter dress. Returning False
+    engages tight contour-following + leg-gap-bridged erasure so pant legs are cleanly
+    replaced with the dress and natural bare legs.
+    """
+    from fashn_human_parser import LABELS_TO_IDS
+
+    total_pixels = max(1, person_seg.size)
+    pants_ratio = float(np.sum(person_seg == LABELS_TO_IDS["pants"])) / total_pixels
+    dress_ratio = float(np.sum(person_seg == LABELS_TO_IDS["dress"])) / total_pixels
+    skirt_ratio = float(np.sum(person_seg == LABELS_TO_IDS["skirt"])) / total_pixels
+
+    if pants_ratio >= 0.03 or dress_ratio >= 0.08 or skirt_ratio >= 0.08:
+        return False
+    return not _person_has_wide_flared_trousers(person_seg)
+
+
 def detect_garment_photo_type(pipeline, garment_pil: Image.Image) -> str:
     """
     Detect whether a garment upload is worn by a person ('model') or a standalone product/flat-lay ('flat-lay')
@@ -209,7 +232,7 @@ def _run_fashn_pipeline_job(
         valid_photo_type = validate_garment_photo_type(garment_photo_type)
         use_seg_free = resolve_segmentation_free(valid_cat, segmentation_free)
         fashn_cat = FASHN_CATEGORY_MAP[valid_cat]
-        clean_desc = (garment_description or "").strip() or "Fashion lower-body garment"
+        clean_desc = (garment_description or "").strip() or DEFAULT_CATEGORY_DESCRIPTIONS[valid_cat].capitalize()
 
         with model_registry.gpu_lock:
             _abort_if_cancelled(job_id)
@@ -229,7 +252,9 @@ def _run_fashn_pipeline_job(
             )
             clean_seg_mode = (segmentation_free or "auto").strip().lower()
             garment_seg = None
-            if valid_photo_type == "auto" or (clean_seg_mode == "auto" and valid_cat == "lower_body"):
+            if valid_photo_type == "auto" or (
+                clean_seg_mode == "auto" and valid_cat in ("lower_body", "dresses")
+            ):
                 resized_garment = pipeline.pre_resize(
                     garment_pil.convert("RGB"), allow_upsampling=False
                 )
@@ -240,16 +265,19 @@ def _run_fashn_pipeline_job(
                 if valid_photo_type == "auto"
                 else valid_photo_type
             )
-            if clean_seg_mode == "auto" and valid_cat == "lower_body":
+            if clean_seg_mode == "auto" and valid_cat in ("lower_body", "dresses"):
                 resized_person = pipeline.pre_resize(
                     person_pil.convert("RGB"), allow_upsampling=False
                 )
                 person_seg = pipeline.hp_model.predict(np.array(resized_person))
-                use_seg_free = should_use_maskless_lower_body(
-                    person_seg=person_seg,
-                    garment_seg=garment_seg,
-                    garment_description=garment_description,
-                )
+                if valid_cat == "lower_body":
+                    use_seg_free = should_use_maskless_lower_body(
+                        person_seg=person_seg,
+                        garment_seg=garment_seg,
+                        garment_description=garment_description,
+                    )
+                else:
+                    use_seg_free = should_use_maskless_dress(person_seg=person_seg)
 
             actual_seed = seed
             if randomize_seed or seed == -1:

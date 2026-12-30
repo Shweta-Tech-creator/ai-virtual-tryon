@@ -201,7 +201,8 @@ class BackendApiTests(unittest.TestCase):
         )
         self.assertEqual(resolve_engine("lower_body", "auto"), "fashn_vton_1_5")
         self.assertEqual(resolve_engine("upper_body", "auto"), "idm_vton")
-        self.assertEqual(resolve_engine("dresses", "auto"), "idm_vton")
+        self.assertEqual(resolve_engine("dresses", "auto"), "fashn_vton_1_5")
+        self.assertEqual(resolve_engine("dresses", "idm_vton"), "idm_vton")
         self.assertEqual(resolve_engine("lower_body", "idm_vton"), "idm_vton")
         self.assertEqual(resolve_engine("upper_body", "fashn_vton_1_5"), "fashn_vton_1_5")
         self.assertTrue(resolve_segmentation_free("lower_body", "auto"))
@@ -218,7 +219,7 @@ class BackendApiTests(unittest.TestCase):
 
         from fashn_human_parser import LABELS_TO_IDS
         from fashn_vton.preprocessing.agnostic import create_clothing_agnostic_image
-        from fashn_vton_service import should_use_maskless_lower_body
+        from fashn_vton_service import should_use_maskless_dress, should_use_maskless_lower_body
 
         person_seg = np.zeros((100, 100), dtype=np.int32)
         person_seg[30:50, 35:65] = LABELS_TO_IDS["pants"]  # hips span=30, fg=30
@@ -258,6 +259,15 @@ class BackendApiTests(unittest.TestCase):
                 garment_description="Fashion lower-body garment",
             )
         )
+        # Wearing pants/jeans or wide trousers under 'dresses' engages masked outfit erasure
+        self.assertFalse(should_use_maskless_dress(person_seg=person_seg))
+        self.assertFalse(should_use_maskless_dress(person_seg=wide_seg))
+        shorts_person = np.zeros((100, 100), dtype=np.int32)
+        shorts_person[15:40, 38:62] = LABELS_TO_IDS["top"]
+        shorts_person[40:50, 38:62] = LABELS_TO_IDS["pants"]  # small shorts < 3%
+        shorts_person[50:90, 38:48] = LABELS_TO_IDS["legs"]
+        shorts_person[50:90, 52:62] = LABELS_TO_IDS["legs"]
+        self.assertTrue(should_use_maskless_dress(person_seg=shorts_person))
         self.assertFalse(
             should_use_maskless_lower_body(
                 person_seg=wide_seg,
@@ -360,6 +370,54 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(int(ca_mis[580, 290, 0]), 127)  # inter-leg gap bridged cleanly
         self.assertEqual(int(ca_mis[400, 145, 0]), 220)  # outer wall beside narrow hips untouched
         self.assertEqual(int(ca_mis[820, 285, 0]), 15)   # shoes untouched
+
+    def test_fashn_full_dress_masking_erases_top_and_trousers_without_arm_wall_halo(self):
+        import numpy as np
+
+        fashn_root = BACKEND_DIR / "fashn_vton_core"
+        if str(fashn_root) not in sys.path:
+            sys.path.insert(0, str(fashn_root))
+        from fashn_vton.preprocessing.agnostic import create_clothing_agnostic_image
+
+        img = np.full((864, 576, 3), 210, dtype=np.uint8)  # background wall
+        img[220:350, 240:336] = 20   # black tank top
+        img[235:320, 180:200] = 195  # bent bare arms / elbows on hips
+        img[235:320, 376:396] = 195
+        img[320:360, 210:235] = 190  # hands on hips
+        img[320:360, 341:366] = 190
+        img[350:780, 215:280] = 20   # wide black trouser right leg
+        img[350:780, 296:361] = 20   # wide black trouser left leg
+        img[790:850, 210:365] = 15   # black boots
+
+        seg = np.zeros((864, 576), dtype=np.uint8)
+        seg[220:350, 240:336] = 3   # top
+        seg[235:320, 180:200] = 12  # arms (bent elbows)
+        seg[235:320, 376:396] = 12  # arms
+        seg[320:360, 210:235] = 13  # hands
+        seg[320:360, 341:366] = 13  # hands
+        seg[350:780, 215:280] = 6   # pants right
+        seg[350:780, 296:361] = 6   # pants left
+        seg[790:850, 210:365] = 15  # feet
+
+        ca = create_clothing_agnostic_image(
+            img_np=img.copy(),
+            seg_pred=seg,
+            labels_to_segment_indices=[3, 4, 5, 6, 7, 10],
+            body_coverage="full",
+            disable_masking=False,
+        )
+        # Tank top, both trouser legs, and inter-leg gap are erased cleanly to 127 gray
+        self.assertEqual(int(ca[280, 288, 0]), 127)
+        self.assertEqual(int(ca[580, 245, 0]), 127)
+        self.assertEqual(int(ca[580, 288, 0]), 127)
+        self.assertEqual(int(ca[580, 330, 0]), 127)
+        # Background window between bent elbows and torso + outer wall remain untouched (no bbox halo)
+        self.assertEqual(int(ca[280, 215, 0]), 210)
+        self.assertEqual(int(ca[280, 360, 0]), 210)
+        self.assertEqual(int(ca[580, 150, 0]), 210)
+        # Hands on hips and boots stay protected
+        self.assertEqual(int(ca[340, 222, 0]), 190)
+        self.assertEqual(int(ca[820, 288, 0]), 15)
 
     def test_refine_upper_shoulder_mask_covers_sleeveless_shoulder_skin(self):
         import numpy as np

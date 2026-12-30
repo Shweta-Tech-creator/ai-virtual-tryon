@@ -111,6 +111,47 @@ def create_garment_image(
     return img_np
 
 
+def _bridge_and_dilate_lower(
+    base_mask: np.ndarray,
+    lower_region: np.ndarray,
+    y_start: int,
+    height_scale: float,
+) -> np.ndarray:
+    """
+    Fill inner-leg gaps row-by-row from y_start downward across lower_region so wide/A-stance
+    trousers merge into one continuous apron, close short vertical label holes, and expand
+    strictly along silhouette contours (~9*height_scale px, within MMDiT's 12px patch) without
+    painting rectangular gray halos onto studio backgrounds.
+    """
+    import cv2
+
+    bridged = base_mask.copy()
+    for row_idx in np.where(lower_region.any(axis=1))[0]:
+        if row_idx < y_start:
+            continue
+        cols = np.where(lower_region[row_idx])[0]
+        if cols.size >= 2:
+            bridged[row_idx, int(cols[0]) : int(cols[-1]) + 1] = True
+
+    v_close_h = max(15, int(round(72 * height_scale)) | 1)
+    if y_start < bridged.shape[0]:
+        bridged[y_start:] = cv2.morphologyEx(
+            bridged[y_start:].astype(np.uint8),
+            cv2.MORPH_CLOSE,
+            np.ones((v_close_h, 3), dtype=np.uint8),
+        ).astype(bool)
+
+    edge_pad = max(3, int(round(9 * height_scale)) | 1)
+    contour_mask = dilate_mask(bridged, kernel=(edge_pad, edge_pad))
+    return asymmetric_dilate_mask(
+        contour_mask,
+        right=0,
+        left=0,
+        up=max(1, int(round(2 * height_scale))),
+        down=max(2, int(round(6 * height_scale))),
+    )
+
+
 def create_clothing_agnostic_image(
     img_np: np.ndarray,
     seg_pred: np.ndarray,
@@ -127,11 +168,9 @@ def create_clothing_agnostic_image(
     """
     Create clothing-agnostic image using FASHN v1.5's trained 127-gray sentinel mask.
 
-    For `body_coverage == "lower"`, uses a convex hull over the lower-body contour so:
-    1. Separate legs AND any vertical segmentation gaps (e.g. dark wide-leg trousers mislabeled
-       as "dress" at mid-calf by FashnHumanParser) merge into one continuous apron.
-    2. Outer edges taper along the body silhouette instead of projecting rectangular gray wings
-       onto studio walls beside narrow hips.
+    For `body_coverage == "lower"` and `body_coverage == "full"`, bridges inner-leg gaps
+    across lower garments/legs row-by-row and dilates tightly along body contours instead of
+    drawing rectangular bounding boxes that paint 127-gray halos near elbows or studio walls.
     """
     _ = person_pose
     logger = _default(logger, lambda: setup_logger("clothing_agnostic"))
@@ -171,36 +210,30 @@ def create_clothing_agnostic_image(
     buffer_mask = dilate_mask(mask, kernel=(scaled_buffer_kernel, scaled_buffer_kernel))
 
     if body_coverage == "lower":
-        import cv2
-
-        # 1) Fill strictly between left & right leg edges per row so wide A-stance inner
-        #    leg gaps erase completely without flaring hip borders out into empty walls.
-        bridged_mask = mask.copy()
-        for row_idx in np.where(mask.any(axis=1))[0]:
-            cols = np.where(mask[row_idx])[0]
-            if cols.size >= 2:
-                bridged_mask[row_idx, int(cols[0]) : int(cols[-1]) + 1] = True
-
-        # 2) Bridge short vertical cutouts (e.g., belt/waist "top" label bleed) vertically
-        #    without widening the horizontal silhouette.
-        v_close_h = max(15, int(round(72 * height_scale)) | 1)
-        bridged_mask = cv2.morphologyEx(
-            bridged_mask.astype(np.uint8),
-            cv2.MORPH_CLOSE,
-            np.ones((v_close_h, 3), dtype=np.uint8),
-        ).astype(bool)
-
-        # 3) Keep outer dilation tight (~4*height_scale px, within MMDiT's 12px patch) so
-        #    dark trouser edges erase cleanly without painting 127-gray halos on studio walls.
-        edge_pad = max(3, int(round(9 * height_scale)) | 1)
-        contour_mask = dilate_mask(bridged_mask, kernel=(edge_pad, edge_pad))
-        ca_mask = asymmetric_dilate_mask(
-            contour_mask,
-            right=0,
-            left=0,
-            up=max(1, int(round(2 * height_scale))),
-            down=max(2, int(round(6 * height_scale))),
+        ca_mask = _bridge_and_dilate_lower(mask, mask, y_start=0, height_scale=height_scale)
+    elif body_coverage == "full":
+        lower_region = np.isin(
+            seg_pred,
+            [
+                labels_ids_dict["skirt"],
+                labels_ids_dict["pants"],
+                labels_ids_dict["belt"],
+                labels_ids_dict["dress"],
+                labels_ids_dict["legs"],
+            ],
         )
+        lower_rows = np.where(lower_cloth_mask.sum(axis=1) >= 8)[0]
+        leg_rows = np.where((seg_pred == labels_ids_dict["legs"]).sum(axis=1) >= 8)[0]
+        dress_rows = np.where((seg_pred == labels_ids_dict["dress"]).sum(axis=1) >= 8)[0]
+        if len(lower_rows):
+            y_start = int(lower_rows[0])
+        elif len(leg_rows):
+            y_start = int(leg_rows[0])
+        elif len(dress_rows):
+            y_start = int(dress_rows[0] + 0.45 * (dress_rows[-1] - dress_rows[0]))
+        else:
+            y_start = seg_pred.shape[0]
+        ca_mask = _bridge_and_dilate_lower(mask, lower_region, y_start=y_start, height_scale=height_scale)
     else:
         bounded_mask = create_bounded_mask(mask)
         scaled_brush_radius = max(1, int(18 * height_scale))
@@ -246,9 +279,9 @@ def create_clothing_agnostic_image(
                     top_mask & (ys_grid <= y_top_limit + max(2, int(3 * height_scale)))
                 )
 
-    if body_coverage == "lower":
-        # Guarantee detected lower-garment/leg pixels stay erased while hands/feet/top stay protected
-        final_mask = mask | ((buffer_mask | ca_mask) & ~exclusion_mask)
+    if body_coverage in ("lower", "full"):
+        # Guarantee detected clothes/legs erase cleanly while hands, feet, face, hair stay protected
+        final_mask = (mask | buffer_mask | ca_mask) & ~exclusion_mask
     else:
         final_mask = buffer_mask | (ca_mask & ~exclusion_mask)
     img_np[final_mask] = mask_value

@@ -237,7 +237,7 @@ class _GarmentDescriptionScreenState extends State<GarmentDescriptionScreen> {
                   const SizedBox(height: 6),
                   Text(
                     state.fashnMaskMode == FashnMaskMode.auto
-                        ? 'Auto uses Maskless drape by default (cleanest backgrounds) and erases wide flared trousers under skirts or shorts.'
+                        ? 'Auto uses Maskless drape by default and cleanly erases old trousers or long outfits under skirts, shorts, or dresses.'
                         : state.fashnMaskMode.isSegmentationFreeFor(state.category)
                         ? 'Maskless mode preserves natural background & silhouette (best for pants, jeans, and tops).'
                         : 'Erases old pants/skirt & legs before rendering the new garment.',
