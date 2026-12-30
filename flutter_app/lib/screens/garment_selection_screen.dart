@@ -4,6 +4,7 @@ import '../models/tryon_models.dart';
 import '../services/app_state.dart';
 import '../services/image_helper.dart';
 import '../widgets/image_upload_card.dart';
+import 'cloth_studio_screen.dart';
 
 class GarmentSelectionScreen extends StatelessWidget {
   const GarmentSelectionScreen({
@@ -50,7 +51,50 @@ class GarmentSelectionScreen extends StatelessWidget {
                 color: cs.onSurface.withValues(alpha: 0.7),
               ),
         ),
-        const SizedBox(height: 18),
+        const SizedBox(height: 14),
+        Card(
+          color: cs.secondary.withValues(alpha: 0.12),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => ClothStudioScreen(
+                    onUseInTryOn: () => Navigator.of(context).pop(),
+                    onOpen3DSpin: () => Navigator.of(context).pop(),
+                  ),
+                ),
+              );
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              child: Row(
+                children: [
+                  Icon(Icons.design_services_rounded, color: cs.secondary),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Convert Cloth Shape or Add Custom Logo',
+                          style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                        ),
+                        SizedBox(height: 2),
+                        Text(
+                          'Transform fabric into Shirt, T-Shirt, Pant, Shorts, Dress or Hoodie & place your artwork',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right_rounded),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
         ImageUploadCard(
           title: 'Garment Image',
           subtitle: 'Flat-lay or mannequin product photo works best',

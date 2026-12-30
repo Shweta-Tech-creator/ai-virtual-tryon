@@ -7,6 +7,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/tryon_models.dart';
+import '../widgets/studio_3d_view.dart';
 
 class ImageHelper {
   static final ImagePicker _picker = ImagePicker();
@@ -63,7 +64,9 @@ class ImageHelper {
 
   static Future<String> saveBytesLocally(Uint8List bytes, String filename) async {
     if (kIsWeb) {
-      throw UnsupportedError('On web, right-click or use your browser download link for $filename.');
+      final ok = await saveBytesOnWeb(bytes, filename);
+      if (ok) return 'Browser Downloads ($filename)';
+      throw UnsupportedError('Browser download unavailable for $filename.');
     }
     Directory? dir;
     try {

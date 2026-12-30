@@ -31,7 +31,12 @@ ai_virtual_tryon/
 │   ├── garment_processing.py  # Category/engine validation & prompt construction
 │   ├── image_storage.py       # Upload validation & filesystem storage under storage/
 │   ├── database.py            # SQLite persistence (users, uploads, garments, jobs, results, videos)
-│   ├── video_generation.py    # Optional Wan 2.2 Image-to-Video MP4 generation
+│   ├── video_generation.py    # Optional Wan 2.2 Image-to-Video MP4 generation (results or standalone garments)
+│   ├── garment_templates.py   # 6 flat-lay garment silhouettes (shirt, tshirt, pant, shorts, dress, hoodie) + fabric quilting
+│   ├── garment_redesign_worker.py # Isolated SDXL + ControlNet Canny + IP-Adapter garment shape conversion worker
+│   ├── garment_redesign_service.py # Async garment conversion job manager
+│   ├── logo_compositor.py     # White-bg flood removal + fold-blended/puff custom logo compositor
+│   ├── wan_video_worker.py    # Isolated 4-bit Wan 2.2 TI2V-5B worker
 │   ├── idm_vton_core/         # Core modules from FurkanGozukara/IDM-VTON (src, ip_adapter, preprocess, densepose, configs, util, utils_mask, apply_net)
 │   ├── fashn_vton_core/       # Vendored FASHN VTON v1.5 + DWPose + FASHN Human Parser modules
 │   ├── tests/test_backend.py

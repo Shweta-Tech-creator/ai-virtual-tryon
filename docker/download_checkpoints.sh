@@ -217,6 +217,88 @@ else
   echo "[2/4] Skipping Wan 2.2 download (set DOWNLOAD_WAN22=1 to download optional video model)."
 fi
 
+if [ "${DOWNLOAD_WAN22:-0}" = "1" ]; then
+  echo "Cleaning HF cache before optional Garment Redesign download..."
+fi
+if [ -n "${HF_HOME:-}" ] && [ -d "${HF_HOME}" ]; then
+  rm -rf "${HF_HOME}"/* 2>/dev/null || true
+fi
+
+REDESIGN_DOWNLOADED=0
+if [ "${DOWNLOAD_REDESIGN:-1}" = "1" ]; then
+  FREE_FOR_REDESIGN_GB=$(python3 -c "import shutil; print(f'{shutil.disk_usage(\"${MODELS_DIR}\").free / (1024**3):.1f}')")
+  ENOUGH_REDESIGN=$(python3 -c "import shutil; print('1' if shutil.disk_usage('${MODELS_DIR}').free >= 8.5 * (1024**3) else '0')")
+  if [ "${ENOUGH_REDESIGN}" = "1" ] || [ -f "${MODELS_DIR}/sdxl_base_unet/unet/diffusion_pytorch_model.fp16.safetensors" ]; then
+    echo "[2.5/4] Downloading Garment Redesign checkpoints (SDXL UNet fp16 + ControlNet Canny Small + IP-Adapter Plus ViT-H, ~6.3 GB; free disk: ${FREE_FOR_REDESIGN_GB} GB)..."
+    python3 - <<PY
+import shutil
+import time
+from pathlib import Path
+from huggingface_hub import hf_hub_download, snapshot_download
+
+def with_retry(fn, *args, **kwargs):
+    last_exc = None
+    for attempt in range(1, 4):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            last_exc = exc
+            print(f"Redesign download attempt {attempt}/3 failed ({exc}); retrying in 5s...", flush=True)
+            time.sleep(5)
+    raise last_exc
+
+models_dir = Path("${MODELS_DIR}")
+sdxl_unet_dir = models_dir / "sdxl_base_unet"
+cn_dir = models_dir / "controlnet_canny_sdxl_small"
+ip_dir = models_dir / "ip_adapter_sdxl"
+sdxl_unet_dir.mkdir(parents=True, exist_ok=True)
+cn_dir.mkdir(parents=True, exist_ok=True)
+ip_dir.mkdir(parents=True, exist_ok=True)
+
+if not (sdxl_unet_dir / "unet" / "diffusion_pytorch_model.fp16.safetensors").is_file():
+    with_retry(
+        snapshot_download,
+        repo_id="stabilityai/stable-diffusion-xl-base-1.0",
+        local_dir=str(sdxl_unet_dir),
+        local_dir_use_symlinks=False,
+        allow_patterns=["unet/config.json", "unet/diffusion_pytorch_model.fp16.safetensors"],
+        max_workers=4,
+    )
+
+if not (
+    (cn_dir / "config.json").is_file()
+    and (cn_dir / "diffusion_pytorch_model.fp16.safetensors").is_file()
+):
+    with_retry(
+        snapshot_download,
+        repo_id="diffusers/controlnet-canny-sdxl-1.0-small",
+        local_dir=str(cn_dir),
+        local_dir_use_symlinks=False,
+        allow_patterns=["config.json", "diffusion_pytorch_model.fp16.safetensors"],
+        max_workers=4,
+    )
+
+ip_dest = ip_dir / "ip-adapter-plus_sdxl_vit-h.safetensors"
+if not ip_dest.is_file():
+    dl_ip = with_retry(
+        hf_hub_download,
+        repo_id="h94/IP-Adapter",
+        filename="sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors",
+    )
+    shutil.copy2(dl_ip, ip_dest)
+
+shutil.rmtree(sdxl_unet_dir / ".cache", ignore_errors=True)
+shutil.rmtree(cn_dir / ".cache", ignore_errors=True)
+PY
+    REDESIGN_DOWNLOADED=1
+  else
+    echo "[2.5/4] Skipping Garment Redesign download: only ${FREE_FOR_REDESIGN_GB} GB free (need >= 8.5 GB)."
+  fi
+  if [ -n "${HF_HOME:-}" ] && [ -d "${HF_HOME}" ]; then
+    rm -rf "${HF_HOME}"/* 2>/dev/null || true
+  fi
+fi
+
 echo "[3/4] Checkpoint summary:"
 ls -lh "${CKPT_DIR}/densepose/model_final_162be9.pkl" \
        "${CKPT_DIR}/humanparsing/parsing_atr.onnx" \
@@ -231,6 +313,11 @@ fi
 if [ "${WAN_DOWNLOADED}" = "1" ]; then
   ls -lh "${MODELS_DIR}/Wan2.2-TI2V-5B-Diffusers/model_index.json" \
          "${MODELS_DIR}/Wan2.2-TI2V-5B-Diffusers/vae/diffusion_pytorch_model.safetensors"
+fi
+if [ "${REDESIGN_DOWNLOADED}" = "1" ]; then
+  ls -lh "${MODELS_DIR}/sdxl_base_unet/unet/diffusion_pytorch_model.fp16.safetensors" \
+         "${MODELS_DIR}/controlnet_canny_sdxl_small/diffusion_pytorch_model.fp16.safetensors" \
+         "${MODELS_DIR}/ip_adapter_sdxl/ip-adapter-plus_sdxl_vit-h.safetensors"
 fi
 
 echo "[4/4] Done."

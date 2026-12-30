@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'models/tryon_models.dart';
+import 'screens/cloth_studio_screen.dart';
 import 'screens/fashion_video_screen.dart';
 import 'screens/gallery_screen.dart';
 import 'screens/home_screen.dart';
@@ -71,12 +72,38 @@ class MainShell extends StatefulWidget {
 class _MainShellState extends State<MainShell> {
   int _tabIndex = 0; // 0: Home, 1: Studio, 2: Video, 3: Gallery, 4: Server
   int _studioStep = 0; // 0: Person, 1: Garment, 2: Description, 3: Try-On, 4: Result
+  bool _videoPrefer3D = false;
 
   void _goToStudioStep(int step) {
     setState(() {
       _studioStep = step;
       _tabIndex = 1;
     });
+  }
+
+  void _openClothStudio() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ClothStudioScreen(
+          onUseInTryOn: () {
+            Navigator.of(context).pop();
+            final state = context.read<AppState>();
+            _goToStudioStep(state.personImage == null ? 0 : 2);
+          },
+          onOpen3DSpin: () {
+            Navigator.of(context).pop();
+            setState(() {
+              _videoPrefer3D = true;
+              _tabIndex = 2;
+            });
+          },
+          onOpenServerSettings: () {
+            Navigator.of(context).pop();
+            setState(() => _tabIndex = 4);
+          },
+        ),
+      ),
+    );
   }
 
   void _openResult(TryOnResultRecord record) {
@@ -90,6 +117,7 @@ class _MainShellState extends State<MainShell> {
   void _openVideoForResult(TryOnResultRecord record) {
     context.read<AppState>().openResult(record);
     setState(() {
+      _videoPrefer3D = false;
       _tabIndex = 2;
     });
   }
@@ -102,8 +130,12 @@ class _MainShellState extends State<MainShell> {
     final pages = [
       HomeScreen(
         onNavigateStudioStep: _goToStudioStep,
+        onOpenClothStudio: _openClothStudio,
         onOpenGallery: () => setState(() => _tabIndex = 3),
-        onOpenVideo: () => setState(() => _tabIndex = 2),
+        onOpenVideo: () => setState(() {
+          _videoPrefer3D = true;
+          _tabIndex = 2;
+        }),
         onOpenServerSettings: () => setState(() => _tabIndex = 4),
         onOpenResult: _openResult,
       ),
@@ -114,6 +146,7 @@ class _MainShellState extends State<MainShell> {
         onOpenServerSettings: () => setState(() => _tabIndex = 4),
       ),
       FashionVideoScreen(
+        initialMode3D: _videoPrefer3D,
         onOpenGallery: () => setState(() => _tabIndex = 3),
         onOpenServerSettings: () => setState(() => _tabIndex = 4),
       ),

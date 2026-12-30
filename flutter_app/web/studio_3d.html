@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Atelier 3D Garment Spin Studio</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #14141a;
+      color: #f4f1ea;
+      user-select: none;
+    }
+    #stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+    }
+    canvas:active { cursor: grabbing; }
+    #hud {
+      position: absolute;
+      left: 14px;
+      bottom: 14px;
+      padding: 6px 11px;
+      border-radius: 999px;
+      background: rgba(18, 18, 24, 0.72);
+      color: rgba(255, 255, 255, 0.88);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.3px;
+      backdrop-filter: blur(8px);
+      pointer-events: none;
+    }
+    #rec-pill {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(212, 48, 48, 0.9);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      gap: 6px;
+    }
+    #empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-align: center;
+      padding: 24px;
+      pointer-events: none;
+    }
+    #empty h3 { font-size: 16px; font-weight: 700; }
+    #empty p { font-size: 12.5px; opacity: 0.72; max-width: 280px; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="gl-canvas"></canvas>
+    <div id="empty">
+      <h3>3D Cloth Spin Studio</h3>
+      <p>Select or upload a garment photo to inspect 360° rotation, wind waves, and studio shadows.</p>
+    </div>
+    <div id="hud">Drag to rotate • Scroll to zoom</div>
+    <div id="rec-pill">● Recording 3D Loop...</div>
+  </div>
+
+  <script type="module">
+    const canvas = document.getElementById('gl-canvas');
+    const emptyEl = document.getElementById('empty');
+    const recPill = document.getElementById('rec-pill');
+
+    const state = {
+      imageUrl: '',
+      garmentType: 'tshirt',
+      animMode: 'spin',     // spin | wind | sway | pause
+      lighting: 'studio',   // studio | blinds | runway
+      spinSpeed: 1.0,
+      darkBg: true,
+      dragRotY: 0,
+      dragRotX: 0,
+      zoom: 1.0,
+      isDragging: false,
+      lastX: 0,
+      lastY: 0,
+      frontCanvas: null,
+      backCanvas: null,
+      hasImage: false,
+    };
+
+    function clearExteriorWhite(img) {
+      const maxDim = 768;
+      const aspect = img.width / Math.max(1, img.height);
+      const cw = aspect >= 1 ? maxDim : Math.round(maxDim * aspect);
+      const ch = aspect >= 1 ? Math.round(maxDim / aspect) : maxDim;
+
+      const c = document.createElement('canvas');
+      c.width = cw;
+      c.height = ch;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0, cw, ch);
+      const imgData = ctx.getImageData(0, 0, cw, ch);
+      const d = imgData.data;
+
+      // Border flood-fill removes bright white studio background while keeping internal white prints
+      const visited = new Uint8Array(cw * ch);
+      const queue = new Int32Array(cw * ch);
+      let head = 0, tail = 0;
+
+      const isBright = (idx) => {
+        const i = idx * 4;
+        const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+        if (a < 25) return true;
+        const mx = Math.max(r, g, b);
+        const mn = Math.min(r, g, b);
+        return mx >= 234 && (mx - mn) <= 26;
+      };
+
+      const push = (idx) => {
+        if (!visited[idx] && isBright(idx)) {
+          visited[idx] = 1;
+          queue[tail++] = idx;
+        }
+      };
+
+      for (let x = 0; x < cw; x++) {
+        push(x);
+        push((ch - 1) * cw + x);
+      }
+      for (let y = 0; y < ch; y++) {
+        push(y * cw);
+        push(y * cw + (cw - 1));
+      }
+
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % cw;
+        const y = (idx - x) / cw;
+        if (x > 0) push(idx - 1);
+        if (x + 1 < cw) push(idx + 1);
+        if (y > 0) push(idx - cw);
+        if (y + 1 < ch) push(idx + cw);
+      }
+
+      let rSum = 0, gSum = 0, bSum = 0, fgCount = 0;
+      for (let idx = 0; idx < cw * ch; idx++) {
+        const i = idx * 4;
+        if (visited[idx]) {
+          d[i + 3] = 0;
+        } else if (d[i + 3] > 180) {
+          rSum += d[i];
+          gSum += d[i + 1];
+          bSum += d[i + 2];
+          fgCount++;
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+
+      // Build back garment texture: subtle darkened silhouette cloth matching the garment's base color
+      const avgR = fgCount ? Math.round((rSum / fgCount) * 0.90) : 45;
+      const avgG = fgCount ? Math.round((gSum / fgCount) * 0.90) : 45;
+      const avgB = fgCount ? Math.round((bSum / fgCount) * 0.90) : 52;
+
+      const bCanvas = document.createElement('canvas');
+      bCanvas.width = cw;
+      bCanvas.height = ch;
+      const bCtx = bCanvas.getContext('2d');
+      bCtx.drawImage(c, 0, 0);
+      const bData = bCtx.getImageData(0, 0, cw, ch);
+      const bd = bData.data;
+      for (let idx = 0; idx < cw * ch; idx++) {
+        const i = idx * 4;
+        if (bd[i + 3] > 0) {
+          // Preserve seam shading luminance on the back without reversed chest print
+          const lum = (0.299 * bd[i] + 0.587 * bd[i + 1] + 0.114 * bd[i + 2]) / Math.max(1, (avgR + avgG + avgB) / 3);
+          const shade = Math.max(0.76, Math.min(1.12, 0.85 + (lum - 1.0) * 0.25));
+          bd[i] = Math.min(255, Math.round(avgR * shade));
+          bd[i + 1] = Math.min(255, Math.round(avgG * shade));
+          bd[i + 2] = Math.min(255, Math.round(avgB * shade));
+        }
+      }
+      bCtx.putImageData(bData, 0, 0);
+
+      return { frontCanvas: c, backCanvas: bCanvas };
+    }
+
+    let THREE = null;
+    let renderer = null, scene = null, camera = null, group = null;
+    let frontMesh = null, backMesh = null, shadowPlane = null, dirLight = null, goboLight = null, blindsTex = null;
+    let frontBasePos = null, backBasePos = null;
+
+    function buildBlindsTexture() {
+      const c = document.createElement('canvas');
+      c.width = 256; c.height = 256;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.fillStyle = '#22242d';
+      for (let y = 0; y < 256; y += 34) {
+        ctx.fillRect(0, y, 256, 15);
+      }
+      return new THREE.CanvasTexture(c);
+    }
+
+    function sculptZ(u, v, gtype) {
+      // u in [0,1] left->right, v in [0,1] bottom->top
+      const nx = (u - 0.5) * 2.0; // -1..1
+      const ny = (v - 0.5) * 2.0; // -1..1
+      if (gtype === 'pant' || gtype === 'shorts') {
+        const legBound = v < 0.62 ? (Math.sin(Math.abs(nx) * Math.PI)) : Math.sqrt(Math.max(0, 1.0 - nx * nx));
+        const torsoArc = Math.sqrt(Math.max(0, 1.0 - Math.min(1, nx * nx * 0.8)));
+        const blend = v < 0.62 ? Math.max(0.15, legBound) : torsoArc;
+        return 0.19 * blend;
+      }
+      if (gtype === 'dress') {
+        const base = Math.sqrt(Math.max(0, 1.0 - Math.min(1, nx * nx * 0.72)));
+        const pleat = v < 0.58 ? 0.028 * Math.cos(nx * Math.PI * 5.0) * (1.0 - v / 0.58) : 0.0;
+        return 0.21 * base + pleat;
+      }
+      if (gtype === 'hoodie') {
+        const base = Math.sqrt(Math.max(0, 1.0 - Math.min(1, nx * nx * 0.68)));
+        const hoodBump = v > 0.76 ? 0.09 * Math.max(0, 1.0 - Math.abs(nx) * 2.2) : 0.0;
+        const chest = Math.exp(-Math.pow((ny - 0.2) * 2.2, 2)) * 0.05;
+        return 0.23 * base + hoodBump + chest;
+      }
+      const base = Math.sqrt(Math.max(0, 1.0 - Math.min(1, nx * nx * 0.68)));
+      const chest = Math.exp(-Math.pow((ny - 0.22) * 2.4, 2)) * 0.04;
+      return 0.18 * base + chest;
+    }
+
+    function applyGarmentSculpt() {
+      if (!frontMesh || !backMesh) return;
+      const gtype = state.garmentType || 'tshirt';
+      const applySide = (geom, signZ) => {
+        const pos = geom.attributes.position;
+        const uv = geom.attributes.uv;
+        const base = new Float32Array(pos.array.length);
+        for (let i = 0; i < pos.count; i++) {
+          const u = uv.getX(i);
+          const v = uv.getY(i);
+          const z = sculptZ(u, v, gtype) * signZ;
+          pos.setZ(i, z);
+        }
+        pos.needsUpdate = true;
+        geom.computeVertexNormals();
+        base.set(pos.array);
+        return base;
+      };
+      frontBasePos = applySide(frontMesh.geometry, 1);
+      backBasePos = applySide(backMesh.geometry, -1);
+    }
+
+    function updateTextures() {
+      if (!state.frontCanvas || !THREE) return;
+      if (renderer && group) {
+        const fTex = new THREE.CanvasTexture(state.frontCanvas);
+        fTex.colorSpace = THREE.SRGBColorSpace;
+        const bTex = new THREE.CanvasTexture(state.backCanvas);
+        bTex.colorSpace = THREE.SRGBColorSpace;
+
+        const aspect = state.frontCanvas.width / Math.max(1, state.frontCanvas.height);
+        const targetH = 2.4;
+        const targetW = targetH * aspect;
+
+        frontMesh.scale.set(targetW, targetH, 1);
+        backMesh.scale.set(targetW, targetH, 1);
+
+        frontMesh.material.map = fTex;
+        frontMesh.material.needsUpdate = true;
+        backMesh.material.map = bTex;
+        backMesh.material.needsUpdate = true;
+        applyGarmentSculpt();
+      }
+    }
+
+    function applyLightingPreset() {
+      if (!scene || !dirLight || !goboLight) return;
+      scene.background = new THREE.Color(state.darkBg ? 0x14141a : 0xf4f1ea);
+      if (shadowPlane) {
+        shadowPlane.material.color.setHex(state.darkBg ? 0x0b0b10 : 0xe4dfd6);
+      }
+      if (state.lighting === 'blinds') {
+        dirLight.intensity = 1.1;
+        goboLight.intensity = 3.6;
+        goboLight.map = blindsTex;
+      } else if (state.lighting === 'runway') {
+        dirLight.intensity = 0.75;
+        goboLight.intensity = 4.2;
+        goboLight.map = null;
+      } else {
+        dirLight.intensity = 2.2;
+        goboLight.intensity = 0.9;
+        goboLight.map = null;
+      }
+    }
+
+    function applyWaveDeformation(t) {
+      if (!frontMesh || !frontBasePos || !backMesh || !backBasePos) return;
+      const mode = state.animMode;
+      const amp = mode === 'wind' ? 0.085 : mode === 'sway' ? 0.032 : 0.0;
+      const deform = (geom, baseArr) => {
+        const pos = geom.attributes.position;
+        const uv = geom.attributes.uv;
+        for (let i = 0; i < pos.count; i++) {
+          const bx = baseArr[i * 3];
+          const by = baseArr[i * 3 + 1];
+          const bz = baseArr[i * 3 + 2];
+          if (amp === 0) {
+            pos.setXYZ(i, bx, by, bz);
+          } else {
+            const v = uv.getY(i);
+            const u = uv.getX(i);
+            const ripple = Math.sin(u * 7.5 + t * 3.4 - v * 4.2) * amp * (1.0 - v * 0.55);
+            const driftX = mode === 'wind' ? Math.sin(t * 2.1 - v * 2.4) * 0.03 * (1.0 - v * 0.7) : 0.0;
+            pos.setXYZ(i, bx + driftX, by, bz + ripple);
+          }
+        }
+        pos.needsUpdate = true;
+        geom.computeVertexNormals();
+      };
+      deform(frontMesh.geometry, frontBasePos);
+      deform(backMesh.geometry, backBasePos);
+    }
+
+    // Fallback pure Canvas 3D-like turntable/wind preview when offline CDN cannot load Three.js
+    function render2DFallback(t) {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      canvas.width = Math.max(2, Math.round(rect.width * dpr));
+      canvas.height = Math.max(2, Math.round(rect.height * dpr));
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = state.darkBg ? '#14141a' : '#f4f1ea';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      if (!state.hasImage || !state.frontCanvas) return;
+      const angle = state.animMode === 'spin'
+        ? t * 0.9 * state.spinSpeed + state.dragRotY
+        : state.animMode === 'sway'
+          ? Math.sin(t * 1.4 * state.spinSpeed) * 0.35 + state.dragRotY
+          : state.dragRotY;
+      const cosA = Math.cos(angle);
+      const scaleX = Math.max(0.08, Math.abs(cosA)) * state.zoom;
+      const showBack = cosA < 0;
+      const src = showBack ? state.backCanvas : state.frontCanvas;
+
+      const maxH = canvas.height * 0.76 * state.zoom;
+      const drawH = maxH;
+      const drawW = drawH * (src.width / Math.max(1, src.height)) * scaleX;
+      const cx = canvas.width * 0.5;
+      const bobY = state.animMode === 'pause' ? 0 : Math.sin(t * 2.0) * 6 * dpr;
+      const cy = canvas.height * 0.5 + bobY;
+
+      ctx.save();
+      ctx.translate(cx, cy);
+      if (state.animMode === 'wind') {
+        const slices = 28;
+        const sh = src.height / slices;
+        const dh = drawH / slices;
+        for (let s = 0; s < slices; s++) {
+          const wave = Math.sin(t * 3.8 + s * 0.32) * (s / slices) * 14 * dpr;
+          ctx.drawImage(src, 0, s * sh, src.width, sh, -drawW / 2 + wave, -drawH / 2 + s * dh, drawW, dh + 1);
+        }
+      } else {
+        ctx.drawImage(src, -drawW / 2, -drawH / 2, drawW, drawH);
+      }
+      ctx.restore();
+    }
+
+    let usingThree = false;
+
+    async function initThree() {
+      try {
+        THREE = await import('https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js');
+      } catch (_) {
+        try {
+          THREE = await import('https://unpkg.com/three@0.170.0/build/three.module.js');
+        } catch (_) {
+          THREE = null;
+        }
+      }
+      if (!THREE) return;
+
+      renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+      scene = new THREE.Scene();
+      camera = new THREE.PerspectiveCamera(34, 1, 0.1, 40);
+      camera.position.set(0, 0.15, 5.1);
+
+      const hemi = new THREE.HemisphereLight(0xfffaf2, 0x2a2a36, 1.35);
+      scene.add(hemi);
+
+      dirLight = new THREE.DirectionalLight(0xfff7ec, 2.2);
+      dirLight.position.set(2.4, 3.6, 3.5);
+      dirLight.castShadow = true;
+      scene.add(dirLight);
+
+      const rim = new THREE.DirectionalLight(0xd6b074, 0.85);
+      rim.position.set(-2.8, 1.4, -2.5);
+      scene.add(rim);
+
+      blindsTex = buildBlindsTexture();
+      goboLight = new THREE.SpotLight(0xfff2dc, 0.9, 15, Math.PI / 4, 0.35, 1.2);
+      goboLight.position.set(-2.2, 3.2, 4.2);
+      scene.add(goboLight);
+
+      const planeGeo = new THREE.CircleGeometry(2.6, 48);
+      const planeMat = new THREE.MeshStandardMaterial({ color: 0x0b0b10, roughness: 0.92, metalness: 0.05 });
+      shadowPlane = new THREE.Mesh(planeGeo, planeMat);
+      shadowPlane.rotation.x = -Math.PI / 2;
+      shadowPlane.position.y = -1.45;
+      shadowPlane.receiveShadow = true;
+      scene.add(shadowPlane);
+
+      group = new THREE.Group();
+      scene.add(group);
+
+      const frontGeo = new THREE.PlaneGeometry(1, 1, 44, 56);
+      const frontMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.82,
+        metalness: 0.02,
+        transparent: true,
+        alphaTest: 0.42,
+        side: THREE.FrontSide,
+      });
+      frontMesh = new THREE.Mesh(frontGeo, frontMat);
+      frontMesh.castShadow = true;
+      group.add(frontMesh);
+
+      const backGeo = new THREE.PlaneGeometry(1, 1, 44, 56);
+      const backMat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.88,
+        metalness: 0.02,
+        transparent: true,
+        alphaTest: 0.42,
+        side: THREE.BackSide,
+      });
+      backMesh = new THREE.Mesh(backGeo, backMat);
+      backMesh.castShadow = true;
+      group.add(backMesh);
+
+      usingThree = true;
+      applyLightingPreset();
+      if (state.hasImage) updateTextures();
+    }
+
+    function resize() {
+      if (!usingThree || !renderer || !camera) return;
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(2, rect.width);
+      const h = Math.max(2, rect.height);
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+
+    window.addEventListener('resize', resize);
+
+    function loadGarmentImage(url) {
+      if (!url) {
+        state.hasImage = false;
+        emptyEl.style.display = 'flex';
+        return;
+      }
+      state.imageUrl = url;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        const { frontCanvas, backCanvas } = clearExteriorWhite(img);
+        state.frontCanvas = frontCanvas;
+        state.backCanvas = backCanvas;
+        state.hasImage = true;
+        emptyEl.style.display = 'none';
+        if (usingThree) updateTextures();
+      };
+      img.src = url;
+    }
+
+    function recordAnimation(durationMs = 6000) {
+      if (!canvas.captureStream || typeof MediaRecorder === 'undefined') {
+        window.parent.postMessage({ type: 'recordError', message: 'Browser MediaRecorder unavailable.' }, '*');
+        return;
+      }
+      recPill.style.display = 'flex';
+      const stream = canvas.captureStream(30);
+      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+      const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 3_500_000 });
+      const chunks = [];
+      rec.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+      rec.onstop = () => {
+        recPill.style.display = 'none';
+        const blob = new Blob(chunks, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `atelier_3d_${state.garmentType}_${Date.now()}.webm`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        window.parent.postMessage({ type: 'recordComplete' }, '*');
+      };
+      rec.start();
+      setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, durationMs);
+    }
+
+    window.addEventListener('message', (event) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'setConfig') {
+        if (msg.garmentType && msg.garmentType !== state.garmentType) {
+          state.garmentType = msg.garmentType;
+          if (usingThree) applyGarmentSculpt();
+        }
+        if (msg.animMode) state.animMode = msg.animMode;
+        if (msg.lighting) state.lighting = msg.lighting;
+        if (typeof msg.spinSpeed === 'number') state.spinSpeed = msg.spinSpeed;
+        if (typeof msg.darkBg === 'boolean') state.darkBg = msg.darkBg;
+        if (usingThree) applyLightingPreset();
+        if (msg.imageUrl && msg.imageUrl !== state.imageUrl) {
+          loadGarmentImage(msg.imageUrl);
+        }
+      } else if (msg.type === 'record') {
+        recordAnimation(msg.durationMs || 6000);
+      } else if (msg.type === 'resetCamera') {
+        state.dragRotX = 0;
+        state.dragRotY = 0;
+        state.zoom = 1.0;
+      }
+    });
+
+    canvas.addEventListener('pointerdown', (e) => {
+      state.isDragging = true;
+      state.lastX = e.clientX;
+      state.lastY = e.clientY;
+    });
+    window.addEventListener('pointermove', (e) => {
+      if (!state.isDragging) return;
+      const dx = e.clientX - state.lastX;
+      const dy = e.clientY - state.lastY;
+      state.lastX = e.clientX;
+      state.lastY = e.clientY;
+      state.dragRotY += dx * 0.012;
+      state.dragRotX = Math.max(-0.6, Math.min(0.6, state.dragRotX + dy * 0.008));
+    });
+    window.addEventListener('pointerup', () => { state.isDragging = false; });
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      state.zoom = Math.max(0.55, Math.min(1.85, state.zoom - e.deltaY * 0.001));
+    }, { passive: false });
+
+    const clockStart = performance.now();
+    let spinAccum = 0;
+    let lastFrame = clockStart;
+
+    function animate(now) {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.05, (now - lastFrame) / 1000);
+      lastFrame = now;
+      const t = (now - clockStart) / 1000;
+
+      if (usingThree && renderer && scene && camera && group) {
+        resize();
+        if (state.hasImage) {
+          group.visible = true;
+          if (state.animMode === 'spin' && !state.isDragging) {
+            spinAccum += dt * 0.85 * state.spinSpeed;
+          } else if (state.animMode === 'sway' && !state.isDragging) {
+            spinAccum = Math.sin(t * 1.3 * state.spinSpeed) * 0.35;
+          }
+          group.rotation.y = spinAccum + state.dragRotY;
+          group.rotation.x = state.dragRotX;
+          group.position.y = state.animMode === 'pause' ? 0 : Math.sin(t * 1.8) * 0.045;
+          camera.position.z = 5.1 / state.zoom;
+          applyWaveDeformation(t);
+        } else {
+          group.visible = false;
+        }
+        renderer.render(scene, camera);
+      } else {
+        render2DFallback(t);
+      }
+    }
+
+    initThree().then(() => {
+      resize();
+      window.parent.postMessage({ type: 'studio3dReady' }, '*');
+    });
+    requestAnimationFrame(animate);
+  </script>
+</body>
+</html>

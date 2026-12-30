@@ -211,6 +211,105 @@ class TryOnApiClient {
     return TryOnJobStatus.fromJson(body);
   }
 
+  Future<TryOnJobStatus> redesignGarment({
+    required PickedImageData garmentImage,
+    required RedesignGarmentType targetType,
+    String styleNote = '',
+    int steps = 28,
+    int seed = 42,
+    String userId = 'local_atelier_user',
+  }) async {
+    final uri = Uri.parse('$_baseUrl/api/v1/garment/redesign');
+    final req = http.MultipartRequest('POST', uri)
+      ..fields['garment_type'] = targetType.apiValue
+      ..fields['style_note'] = styleNote
+      ..fields['steps'] = steps.toString()
+      ..fields['seed'] = seed.toString()
+      ..fields['user_id'] = userId
+      ..files.add(http.MultipartFile.fromBytes(
+        'garment_image',
+        garmentImage.bytes,
+        filename: garmentImage.filename,
+      ));
+
+    final streamed = await _client.send(req).timeout(const Duration(seconds: 30));
+    final resp = await http.Response.fromStream(streamed);
+    final body = _decodeJsonMap(resp);
+    if (resp.statusCode >= 400) {
+      throw _extractError(resp.statusCode, body);
+    }
+    return TryOnJobStatus.fromJson(body);
+  }
+
+  Future<Uint8List> composeLogo({
+    required PickedImageData garmentImage,
+    required PickedImageData logoImage,
+    required double xNorm,
+    required double yNorm,
+    required double scaleNorm,
+    required double rotationDeg,
+    required double opacity,
+    required bool removeWhiteBg,
+    required LogoBlendMode blendMode,
+  }) async {
+    final uri = Uri.parse('$_baseUrl/api/v1/garment/compose-logo?raw=true');
+    final req = http.MultipartRequest('POST', uri)
+      ..fields['x_norm'] = xNorm.toStringAsFixed(4)
+      ..fields['y_norm'] = yNorm.toStringAsFixed(4)
+      ..fields['scale_norm'] = scaleNorm.toStringAsFixed(4)
+      ..fields['rotation_deg'] = rotationDeg.toStringAsFixed(2)
+      ..fields['opacity'] = opacity.toStringAsFixed(3)
+      ..fields['remove_white_bg'] = removeWhiteBg.toString()
+      ..fields['blend_mode'] = blendMode.apiValue
+      ..files.add(http.MultipartFile.fromBytes(
+        'garment_image',
+        garmentImage.bytes,
+        filename: garmentImage.filename,
+      ))
+      ..files.add(http.MultipartFile.fromBytes(
+        'logo_image',
+        logoImage.bytes,
+        filename: logoImage.filename,
+      ));
+
+    final streamed = await _client.send(req).timeout(const Duration(seconds: 30));
+    final resp = await http.Response.fromStream(streamed);
+    if (resp.statusCode >= 400) {
+      throw _extractError(resp.statusCode, _decodeJsonMap(resp));
+    }
+    return resp.bodyBytes;
+  }
+
+  Future<TryOnJobStatus> generateVideoFromImage({
+    required PickedImageData image,
+    required String prompt,
+    int numFrames = 49,
+    int fps = 16,
+    int seed = 42,
+    String userId = 'local_atelier_user',
+  }) async {
+    final uri = Uri.parse('$_baseUrl/api/v1/video/generate-from-image');
+    final req = http.MultipartRequest('POST', uri)
+      ..fields['prompt'] = prompt
+      ..fields['num_frames'] = numFrames.toString()
+      ..fields['fps'] = fps.toString()
+      ..fields['seed'] = seed.toString()
+      ..fields['user_id'] = userId
+      ..files.add(http.MultipartFile.fromBytes(
+        'image',
+        image.bytes,
+        filename: image.filename,
+      ));
+
+    final streamed = await _client.send(req).timeout(const Duration(seconds: 30));
+    final resp = await http.Response.fromStream(streamed);
+    final body = _decodeJsonMap(resp);
+    if (resp.statusCode >= 400) {
+      throw _extractError(resp.statusCode, body);
+    }
+    return TryOnJobStatus.fromJson(body);
+  }
+
   Future<Uint8List> downloadBytes(String pathOrUrl) async {
     final uri = Uri.parse(resolveUrl(pathOrUrl));
     final resp = await _client.get(uri).timeout(const Duration(seconds: 30));

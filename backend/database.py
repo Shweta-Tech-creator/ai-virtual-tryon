@@ -61,6 +61,8 @@ def init_db() -> None:
                     stage_label TEXT NOT NULL,
                     progress_pct INTEGER NOT NULL,
                     result_id TEXT,
+                    output_image_url TEXT,
+                    video_file TEXT,
                     error TEXT,
                     error_details_json TEXT NOT NULL,
                     cancel_requested INTEGER NOT NULL DEFAULT 0,
@@ -102,6 +104,11 @@ def init_db() -> None:
                 cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
                 if "engine" not in cols:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN engine TEXT NOT NULL DEFAULT {default_val}")
+            job_cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+            if "output_image_url" not in job_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN output_image_url TEXT")
+            if "video_file" not in job_cols:
+                conn.execute("ALTER TABLE jobs ADD COLUMN video_file TEXT")
             conn.execute(
                 "INSERT OR IGNORE INTO users (user_id, display_name, created_at) VALUES (?, ?, ?)",
                 ("local_atelier_user", "Atelier User", _utc_now()),
@@ -202,6 +209,8 @@ def update_job(
     stage_label: str | None = None,
     progress_pct: int | None = None,
     result_id: str | None = None,
+    output_image_url: str | None = None,
+    video_file: str | None = None,
     error: str | None = None,
     error_details: list[str] | None = None,
 ) -> None:
@@ -219,6 +228,12 @@ def update_job(
     if result_id is not None:
         fields.append("result_id = ?")
         values.append(result_id)
+    if output_image_url is not None:
+        fields.append("output_image_url = ?")
+        values.append(output_image_url)
+    if video_file is not None:
+        fields.append("video_file = ?")
+        values.append(video_file)
     if error is not None:
         fields.append("error = ?")
         values.append(error)
@@ -273,9 +288,12 @@ def get_job(job_id: str) -> dict[str, Any] | None:
             row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
             if row is None:
                 return None
+            keys = set(row.keys())
             result_id = row["result_id"]
-            video_url = None
-            if result_id:
+            output_image_url = row["output_image_url"] if "output_image_url" in keys else None
+            job_video_file = row["video_file"] if "video_file" in keys else None
+            video_url = f"/api/v1/files/videos/{job_video_file}" if job_video_file else None
+            if not video_url and result_id:
                 v = conn.execute(
                     "SELECT video_file FROM generated_videos WHERE result_id = ? ORDER BY created_at DESC LIMIT 1",
                     (result_id,),
@@ -285,12 +303,13 @@ def get_job(job_id: str) -> dict[str, Any] | None:
             return {
                 "job_id": row["job_id"],
                 "job_type": row["job_type"],
-                "engine": row["engine"] if "engine" in row.keys() else "yisol/IDM-VTON",
+                "engine": row["engine"] if "engine" in keys else "yisol/IDM-VTON",
                 "status": row["status"],
                 "stage_label": row["stage_label"],
                 "progress_pct": row["progress_pct"],
                 "result_id": result_id,
-                "result_url": f"/api/v1/results/{result_id}" if result_id else None,
+                "result_url": output_image_url or (f"/api/v1/results/{result_id}" if result_id else None),
+                "output_image_url": output_image_url,
                 "video_url": video_url,
                 "error": row["error"],
                 "error_details": json.loads(row["error_details_json"] or "[]"),

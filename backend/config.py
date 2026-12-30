@@ -22,6 +22,7 @@ class Settings:
     fashn_model_id: str = os.environ.get("FASHN_MODEL_ID", "fashn-ai/fashn-vton-1.5")
     fashn_parser_model_id: str = os.environ.get("FASHN_PARSER_MODEL_ID", "fashn-ai/fashn-human-parser")
     video_model_id: str = os.environ.get("WAN_VIDEO_MODEL_ID", "Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    redesign_model_id: str = os.environ.get("REDESIGN_MODEL_ID", "stabilityai/stable-diffusion-xl-base-1.0")
 
     # Optional local snapshot directories under models/
     local_idm_vton_dir: Path = MODELS_DIR / "yisol_IDM-VTON"
@@ -29,6 +30,10 @@ class Settings:
     local_fashn_dir: Path = MODELS_DIR / "fashn_vton_1_5"
     local_fashn_parser_dir: Path = MODELS_DIR / "fashn_human_parser"
     local_wan_video_dir: Path = MODELS_DIR / "Wan2.2-TI2V-5B-Diffusers"
+    local_sdxl_unet_dir: Path = MODELS_DIR / "sdxl_base_unet"
+    local_controlnet_canny_dir: Path = MODELS_DIR / "controlnet_canny_sdxl_small"
+    local_ip_adapter_dir: Path = MODELS_DIR / "ip_adapter_sdxl"
+    redesign_steps: int = int(os.environ.get("REDESIGN_INFERENCE_STEPS", "28"))
     wan_python_bin: Path = Path(os.environ.get("WAN_PYTHON_BIN", "/tmp/wan_venv/bin/python"))
     wan_steps: int = int(os.environ.get("WAN_INFERENCE_STEPS", "36"))
 

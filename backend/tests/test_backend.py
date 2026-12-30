@@ -707,6 +707,109 @@ class BackendApiTests(unittest.TestCase):
         )
         self.assertEqual(int(js[410, 192]), 0)
 
+    def test_garment_templates_and_fabric_quilting_all_shapes(self):
+        import numpy as np
+        from garment_templates import (
+            TARGET_GARMENT_TYPES,
+            build_garment_blueprint,
+            enforce_studio_background,
+            prepare_fabric_redesign_inputs,
+            validate_redesign_garment_type,
+        )
+
+        self.assertEqual(validate_redesign_garment_type("T-Shirts"), "tshirt")
+        self.assertEqual(validate_redesign_garment_type("trousers"), "pant")
+        self.assertEqual(validate_redesign_garment_type("hoodies"), "hoodie")
+        with self.assertRaises(ValueError):
+            validate_redesign_garment_type("hat")
+
+        # Build patterned crimson plaid source fabric
+        fabric = np.full((120, 120, 3), [175, 30, 42], dtype=np.uint8)
+        fabric[::16, :, :] = [20, 20, 28]
+        fabric[:, ::16, :] = [20, 20, 28]
+        src_pil = Image.fromarray(fabric)
+
+        for gtype in TARGET_GARMENT_TYPES:
+            bp = build_garment_blueprint(gtype)
+            self.assertEqual(bp.mask.size, (768, 1024))
+            self.assertEqual(bp.control_image.size, (768, 1024))
+            mask_arr = np.array(bp.mask)
+            self.assertGreater(int(np.sum(mask_arr > 0)), 50_000)
+            init_img, _, prompt, _ = prepare_fabric_redesign_inputs(src_pil, gtype)
+            self.assertEqual(init_img.size, (768, 1024))
+            self.assertIn("white studio background", prompt)
+            # Outer top-left corner stays crisp studio white, interior picks fabric tones
+            init_arr = np.array(init_img)
+            self.assertGreater(int(init_arr[10, 10, 0]), 240)
+            polished = enforce_studio_background(Image.new("RGB", (768, 1024), (100, 100, 100)), bp)
+            self.assertGreater(int(np.array(polished)[5, 5, 0]), 240)
+
+    def test_logo_compositor_and_redesign_compose_endpoints(self):
+        import io
+        import numpy as np
+        from fastapi.testclient import TestClient
+        from logo_compositor import composite_logo_on_garment
+        import main
+
+        cloth = Image.new("RGB", (300, 400), (22, 34, 62))  # navy cloth
+        # Red circle emblem inside a solid white square (corners inside bbox must become transparent)
+        logo_arr = np.full((100, 100, 3), 252, dtype=np.uint8)
+        yy, xx = np.ogrid[:100, :100]
+        circle = ((yy - 50) ** 2 + (xx - 50) ** 2) <= 42 ** 2
+        logo_arr[circle] = [210, 35, 45]
+        logo = Image.fromarray(logo_arr)
+
+        for mode in ("normal", "fabric_blend", "puff"):
+            out = composite_logo_on_garment(
+                garment_pil=cloth,
+                logo_pil=logo,
+                x_norm=0.5,
+                y_norm=0.4,
+                scale_norm=0.4,
+                remove_white_bg=True,
+                blend_mode=mode,
+            )
+            arr = np.array(out)
+            # Center (y=160, x=150) picks up the red emblem while transparent corners (y=104, x=94) stay navy
+            self.assertGreater(int(arr[160, 150, 0]), 160)
+            self.assertLess(int(arr[104, 94, 0]), 60)
+
+        with TestClient(main.app) as client:
+            h_resp = client.get("/health")
+            self.assertEqual(h_resp.status_code, 200)
+            self.assertIn("redesign_ready", h_resp.json())
+            self.assertIn("redesign_weights", h_resp.json()["checkpoints"])
+
+            buf_c, buf_l = io.BytesIO(), io.BytesIO()
+            cloth.save(buf_c, format="PNG")
+            logo.save(buf_l, format="PNG")
+            comp_resp = client.post(
+                "/api/v1/garment/compose-logo",
+                data={"x_norm": "0.5", "y_norm": "0.4", "scale_norm": "0.35", "blend_mode": "puff"},
+                files={
+                    "garment_image": ("cloth.png", buf_c.getvalue(), "image/png"),
+                    "logo_image": ("logo.png", buf_l.getvalue(), "image/png"),
+                },
+            )
+            self.assertEqual(comp_resp.status_code, 200)
+            self.assertIn("/api/v1/files/uploads/custom_cloth_", comp_resp.json()["image_url"])
+
+            red_resp = client.post(
+                "/api/v1/garment/redesign",
+                data={"garment_type": "hoodie"},
+                files={"garment_image": ("cloth.png", buf_c.getvalue(), "image/png")},
+            )
+            if not h_resp.json()["redesign_ready"]:
+                self.assertEqual(red_resp.status_code, 503)
+
+            vid_resp = client.post(
+                "/api/v1/video/generate-from-image",
+                data={"prompt": "360 spin"},
+                files={"image": ("cloth.png", buf_c.getvalue(), "image/png")},
+            )
+            if not h_resp.json()["video_ready"]:
+                self.assertEqual(vid_resp.status_code, 503)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,7 @@ class HomeScreen extends StatelessWidget {
   const HomeScreen({
     super.key,
     required this.onNavigateStudioStep,
+    required this.onOpenClothStudio,
     required this.onOpenGallery,
     required this.onOpenVideo,
     required this.onOpenServerSettings,
@@ -15,6 +16,7 @@ class HomeScreen extends StatelessWidget {
   });
 
   final ValueChanged<int> onNavigateStudioStep;
+  final VoidCallback onOpenClothStudio;
   final VoidCallback onOpenGallery;
   final VoidCallback onOpenVideo;
   final VoidCallback onOpenServerSettings;
@@ -132,9 +134,20 @@ class HomeScreen extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                       ),
+                      onPressed: onOpenClothStudio,
+                      icon: const Icon(Icons.design_services_outlined),
+                      label: const Text('Cloth & Logo Studio'),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: BorderSide(color: Colors.white.withValues(alpha: 0.3)),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                      ),
                       onPressed: onOpenVideo,
-                      icon: const Icon(Icons.movie_creation_outlined),
-                      label: const Text('Generate Fashion Video'),
+                      icon: const Icon(Icons.view_in_ar_rounded),
+                      label: const Text('3D Spin & Video'),
                     ),
                   ],
                 ),
@@ -187,9 +200,18 @@ class HomeScreen extends StatelessWidget {
                     ),
                   ),
                   _QuickActionCard(
+                    icon: Icons.design_services_outlined,
+                    title: 'Cloth & Logo Studio',
+                    subtitle: state.customFinalClothImage != null || state.redesignedClothImage != null
+                        ? 'Custom ${state.selectedRedesignType.title}'
+                        : 'Convert cloth & add logo',
+                    isComplete: state.customFinalClothImage != null || state.redesignedClothImage != null,
+                    onTap: onOpenClothStudio,
+                  ),
+                  _QuickActionCard(
                     icon: Icons.videocam_outlined,
                     title: 'Generate Fashion Video',
-                    subtitle: 'Optional Wan 2.2 I2V',
+                    subtitle: '3D Spin & Wan 2.2 I2V',
                     isComplete: false,
                     onTap: onOpenVideo,
                   ),

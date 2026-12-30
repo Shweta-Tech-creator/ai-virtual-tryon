@@ -150,6 +150,10 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
                         ? (health.fashnLoaded ? 'Ready & Loaded' : 'Ready (Lazy Load)')
                         : 'Weights Missing',
                   ),
+                  _InfoRow(
+                    'Cloth Redesign (SDXL)',
+                    health.redesignReady ? 'Ready (Worker)' : 'Weights Missing',
+                  ),
                   const Divider(height: 22),
                   Text('Model Checkpoints', style: Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
                   const SizedBox(height: 6),

@@ -21,6 +21,41 @@ enum GarmentCategory {
   }
 }
 
+enum RedesignGarmentType {
+  tshirt('tshirt', 'T-Shirt', 'Crew-neck short sleeve tee', Icons.checkroom_outlined, GarmentCategory.upperBody),
+  shirt('shirt', 'Shirt', 'Collared button-down shirt', Icons.dry_cleaning_outlined, GarmentCategory.upperBody),
+  hoodie('hoodie', 'Hoodie', 'Pullover fleece hoodie', Icons.hiking_outlined, GarmentCategory.upperBody),
+  pant('pant', 'Pant', 'Full-length tailored trousers', Icons.accessibility_new_outlined, GarmentCategory.lowerBody),
+  shorts('shorts', 'Shorts', 'Mid-thigh casual shorts', Icons.directions_walk_outlined, GarmentCategory.lowerBody),
+  dress('dress', 'Dress', 'Fitted A-line fashion dress', Icons.woman_outlined, GarmentCategory.dresses);
+
+  const RedesignGarmentType(
+    this.apiValue,
+    this.title,
+    this.subtitle,
+    this.icon,
+    this.tryOnCategory,
+  );
+
+  final String apiValue;
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final GarmentCategory tryOnCategory;
+}
+
+enum LogoBlendMode {
+  fabricBlend('fabric_blend', 'Fabric Blend', 'Shades ink naturally with cloth folds'),
+  normal('normal', 'Crisp Print', 'Solid opaque graphic overlay'),
+  puff('puff', 'Puff / 3D Print', 'Raised streetwear shadow & highlight');
+
+  const LogoBlendMode(this.apiValue, this.label, this.subtitle);
+
+  final String apiValue;
+  final String label;
+  final String subtitle;
+}
+
 enum TryOnEngine {
   auto('auto', 'Auto', 'IDM-VTON for tops • FASHN v1.5 for bottoms & dresses'),
   idmVton('idm_vton', 'IDM-VTON', 'yisol/IDM-VTON SDXL dual-UNet pipeline'),
@@ -173,6 +208,7 @@ class BackendHealth {
     required this.inferenceReady,
     required this.fashnReady,
     required this.videoReady,
+    this.redesignReady = false,
     required this.modelLoaded,
     required this.fashnLoaded,
     required this.modelId,
@@ -188,6 +224,7 @@ class BackendHealth {
   final bool inferenceReady;
   final bool fashnReady;
   final bool videoReady;
+  final bool redesignReady;
   final bool modelLoaded;
   final bool fashnLoaded;
   final String modelId;
@@ -208,6 +245,7 @@ class BackendHealth {
       inferenceReady: json['inference_ready'] == true,
       fashnReady: json['fashn_ready'] == true,
       videoReady: json['video_ready'] == true,
+      redesignReady: json['redesign_ready'] == true,
       modelLoaded: json['model_loaded'] == true,
       fashnLoaded: json['fashn_loaded'] == true,
       modelId: json['model_id']?.toString() ?? 'yisol/IDM-VTON',
@@ -231,6 +269,7 @@ class TryOnJobStatus {
     this.engine = 'yisol/IDM-VTON',
     this.resultId,
     this.resultUrl,
+    this.outputImageUrl,
     this.videoUrl,
     this.error,
     this.errorDetails = const [],
@@ -244,6 +283,7 @@ class TryOnJobStatus {
   final int progressPct;
   final String? resultId;
   final String? resultUrl;
+  final String? outputImageUrl;
   final String? videoUrl;
   final String? error;
   final List<String> errorDetails;
@@ -263,6 +303,7 @@ class TryOnJobStatus {
       progressPct: (json['progress_pct'] as num?)?.toInt() ?? 0,
       resultId: json['result_id']?.toString(),
       resultUrl: json['result_url']?.toString(),
+      outputImageUrl: json['output_image_url']?.toString(),
       videoUrl: json['video_url']?.toString(),
       error: json['error']?.toString(),
       errorDetails: (json['error_details'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),

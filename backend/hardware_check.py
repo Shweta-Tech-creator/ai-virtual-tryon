@@ -76,6 +76,19 @@ def inspect_checkpoints() -> dict[str, bool]:
         for d in (settings.local_wan_video_dir, wan_legacy_dir)
     )
     wan_weights = wan_local or _has_hf_snapshot(settings.video_model_id)
+    sdxl_unet_ok = (
+        (settings.local_sdxl_unet_dir / "unet" / "diffusion_pytorch_model.fp16.safetensors").is_file()
+        or (settings.local_sdxl_unet_dir / "diffusion_pytorch_model.fp16.safetensors").is_file()
+    )
+    cn_ok = (
+        (settings.local_controlnet_canny_dir / "config.json").is_file()
+        and (
+            (settings.local_controlnet_canny_dir / "diffusion_pytorch_model.fp16.safetensors").is_file()
+            or (settings.local_controlnet_canny_dir / "diffusion_pytorch_model.safetensors").is_file()
+        )
+    )
+    ip_ok = (settings.local_ip_adapter_dir / "ip-adapter-plus_sdxl_vit-h.safetensors").is_file()
+    redesign_weights = idm_local and sdxl_unet_ok and cn_ok and ip_ok
     return {
         "densepose": settings.densepose_weights.is_file() and settings.densepose_weights.stat().st_size > 10_000_000,
         "humanparsing_atr": settings.parsing_atr_weights.is_file() and settings.parsing_atr_weights.stat().st_size > 10_000_000,
@@ -85,6 +98,7 @@ def inspect_checkpoints() -> dict[str, bool]:
         "fashn_vton_weights": fashn_weights,
         "fashn_human_parser": fashn_parser,
         "wan22_weights": wan_weights,
+        "redesign_weights": redesign_weights,
     }
 
 
@@ -177,7 +191,7 @@ def check_hardware_compatibility() -> dict[str, Any]:
     if settings.load_mode in ("4bit", "8bit") and not cuda_available:
         blocking_reasons.append("bitsandbytes 4-bit/8-bit quantization requires NVIDIA CUDA and is incompatible with macOS/CPU.")
 
-    optional_ckpts = {"wan22_weights", "fashn_vton_weights", "fashn_human_parser"}
+    optional_ckpts = {"wan22_weights", "fashn_vton_weights", "fashn_human_parser", "redesign_weights"}
     missing_ckpts = [k for k, ok in checkpoints.items() if k not in optional_ckpts and not ok]
     if missing_ckpts:
         blocking_reasons.append(
@@ -218,11 +232,18 @@ def check_hardware_compatibility() -> dict[str, Any]:
         and wan_runtime_ready
         and ffmpeg_available
     )
+    redesign_ready = (
+        inference_ready
+        and cuda_available
+        and (cuda_vram_gb or 0) >= 8.0
+        and checkpoints["redesign_weights"]
+    )
 
     return {
         "inference_ready": inference_ready,
         "fashn_ready": fashn_ready,
         "video_ready": video_ready,
+        "redesign_ready": redesign_ready,
         "checkpoints": checkpoints,
         "hardware": {
             "os": os_name,

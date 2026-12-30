@@ -89,11 +89,19 @@ void main() {
     expect(find.text('AI Virtual Try-On'), findsWidgets);
     expect(find.text('Upload Your Photo'), findsWidgets);
     expect(find.text('Choose Garment'), findsOneWidget);
+    expect(find.text('Cloth & Logo Studio'), findsWidgets);
     expect(find.text('Recent Try-On Results'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Saved Looks'),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Saved Looks'), findsOneWidget);
-    expect(find.text('Generate Fashion Video'), findsWidgets);
+    await tester.drag(find.byType(ListView).first, const Offset(0, 400));
+    await tester.pumpAndSettle();
 
     // Tap 'Choose Garment' quick action card to jump to Garment Selection screen
+    await tester.ensureVisible(find.text('Choose Garment'));
     await tester.tap(find.text('Choose Garment'));
     await tester.pumpAndSettle();
 
@@ -113,5 +121,18 @@ void main() {
     await tester.tap(find.byIcon(Icons.dark_mode_outlined));
     await tester.pumpAndSettle();
     expect(state.themeMode, ThemeMode.dark);
+
+    // Navigate back to Home tab and open Cloth & Logo Studio
+    await tester.tap(find.text('Home'));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(Scrollable).first, const Offset(0, 800));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cloth & Logo Studio').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Convert Cloth Shape & Add Custom Design'), findsOneWidget);
+    expect(find.text('Hoodie'), findsOneWidget);
+    expect(find.text('T-Shirt'), findsOneWidget);
+    expect(find.text('Shorts'), findsOneWidget);
   });
 }

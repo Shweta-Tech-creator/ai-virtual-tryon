@@ -12,15 +12,19 @@ import database
 from config import settings
 from fashn_vton_service import submit_fashn_tryon_job
 from garment_processing import resolve_engine, resolve_segmentation_free, validate_category, validate_garment_photo_type
+from garment_redesign_service import submit_garment_redesign_job
+from garment_templates import GARMENT_TO_TRYON_CATEGORY, validate_redesign_garment_type
 from idm_vton_service import submit_tryon_job
 from image_storage import (
     cleanup_result_files,
     ensure_storage_dirs,
     resolve_stored_file,
+    save_pil_result,
     validate_and_store_upload,
 )
+from logo_compositor import composite_logo_on_garment, validate_logo_blend_mode
 from model_loader import model_registry
-from video_generation import submit_video_job
+from video_generation import submit_video_from_image_job, submit_video_job
 
 
 @asynccontextmanager
@@ -68,12 +72,14 @@ def get_health():
         "fashn_ready": bool(report.get("fashn_ready")),
         "fashn_loaded": model_registry.fashn_loaded,
         "video_ready": bool(report["video_ready"]),
+        "redesign_ready": bool(report.get("redesign_ready")),
         "model_loaded": model_registry.loaded,
         "load_error": model_registry.load_error,
         "model_id": settings.model_id,
         "fashn_model_id": settings.fashn_model_id,
         "vae_model_id": settings.vae_model_id,
         "video_model_id": settings.video_model_id,
+        "redesign_model_id": settings.redesign_model_id,
         "hardware": report["hardware"],
         "checkpoints": report["checkpoints"],
         "license": (
@@ -300,6 +306,172 @@ def generate_fashion_video(payload: GenerateVideoRequest):
         num_frames=payload.num_frames,
         fps=payload.fps,
         seed=payload.seed,
+    )
+    return job
+
+
+@app.post("/api/v1/garment/redesign", status_code=202)
+async def redesign_garment_endpoint(
+    garment_image: UploadFile = File(...),
+    garment_type: str = Form("hoodie"),
+    style_note: str = Form(""),
+    steps: int = Form(28),
+    seed: int = Form(42),
+    user_id: str = Form("local_atelier_user"),
+):
+    try:
+        valid_type = validate_redesign_garment_type(garment_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if steps < 18 or steps > 50:
+        raise HTTPException(status_code=422, detail="steps must be between 18 and 50.")
+
+    raw_bytes = await garment_image.read()
+    try:
+        img_id, file_name, w, h, sha, source_pil = validate_and_store_upload(raw_bytes, "redesign_src")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    report = model_registry.refresh_hardware_status()
+    if not report.get("redesign_ready"):
+        missing = []
+        if not report["checkpoints"].get("redesign_weights"):
+            missing.append(
+                "Missing SDXL Redesign checkpoints (SDXL UNet fp16, controlnet-canny-sdxl-1.0-small, ip-adapter-plus_sdxl_vit-h.safetensors). Run docker/download_checkpoints.sh."
+            )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "AI garment conversion requires NVIDIA CUDA GPU and SDXL Redesign weights.",
+                "blocking_reasons": report["hardware"]["blocking_reasons"] + missing,
+            },
+        )
+
+    database.ensure_user(user_id)
+    database.record_uploaded_image(
+        img_id, user_id, "redesign_src", garment_image.filename or file_name, file_name, w, h, sha
+    )
+    job_id = uuid.uuid4().hex
+    job = database.create_job(
+        job_id,
+        "redesign",
+        f"Queued AI garment redesign -> {valid_type}...",
+        engine=settings.redesign_model_id,
+    )
+    submit_garment_redesign_job(
+        job_id=job_id,
+        user_id=user_id,
+        source_pil=source_pil,
+        garment_type=valid_type,
+        style_note=style_note,
+        steps=steps,
+        seed=seed,
+    )
+    job["tryon_category"] = GARMENT_TO_TRYON_CATEGORY[valid_type]
+    return job
+
+
+@app.post("/api/v1/garment/compose-logo")
+async def compose_logo_endpoint(
+    garment_image: UploadFile = File(...),
+    logo_image: UploadFile = File(...),
+    x_norm: float = Form(0.5),
+    y_norm: float = Form(0.36),
+    scale_norm: float = Form(0.28),
+    rotation_deg: float = Form(0.0),
+    opacity: float = Form(0.96),
+    remove_white_bg: bool = Form(True),
+    blend_mode: str = Form("fabric_blend"),
+    raw: bool = Query(default=False),
+):
+    try:
+        valid_mode = validate_logo_blend_mode(blend_mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    g_bytes = await garment_image.read()
+    l_bytes = await logo_image.read()
+    try:
+        _, _, _, _, _, garment_pil = validate_and_store_upload(g_bytes, "logo_base")
+        _, _, _, _, _, logo_pil = validate_and_store_upload(l_bytes, "logo_art")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    composed = composite_logo_on_garment(
+        garment_pil=garment_pil,
+        logo_pil=logo_pil,
+        x_norm=x_norm,
+        y_norm=y_norm,
+        scale_norm=scale_norm,
+        rotation_deg=rotation_deg,
+        opacity=opacity,
+        remove_white_bg=remove_white_bg,
+        blend_mode=valid_mode,
+    )
+    stem = f"custom_cloth_{uuid.uuid4().hex}"
+    saved_name = save_pil_result(composed, "uploads", stem)
+    if raw:
+        return FileResponse(str(resolve_stored_file("uploads", saved_name)), media_type="image/png")
+    return {
+        "filename": saved_name,
+        "image_url": f"/api/v1/files/uploads/{saved_name}",
+        "width": composed.width,
+        "height": composed.height,
+        "blend_mode": valid_mode,
+    }
+
+
+@app.post("/api/v1/video/generate-from-image", status_code=202)
+async def generate_fashion_video_from_image(
+    image: UploadFile = File(...),
+    prompt: str = Form("Slow 360 degree turntable spin showcase in studio light."),
+    num_frames: int = Form(49),
+    fps: int = Form(16),
+    seed: int = Form(42),
+    user_id: str = Form("local_atelier_user"),
+):
+    if num_frames < 16 or num_frames > 121:
+        raise HTTPException(status_code=422, detail="num_frames must be between 16 and 121.")
+    if fps < 8 or fps > 30:
+        raise HTTPException(status_code=422, detail="fps must be between 8 and 30.")
+
+    raw_bytes = await image.read()
+    try:
+        img_id, file_name, w, h, sha, _ = validate_and_store_upload(raw_bytes, "vid_src")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    report = model_registry.refresh_hardware_status()
+    if not report["video_ready"]:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "Wan 2.2 video generation is unavailable on this host.",
+                "blocking_reasons": report["hardware"]["blocking_reasons"]
+                + [
+                    "Optional Wan 2.2 video module requires NVIDIA CUDA GPU, Wan2.2-TI2V-5B-Diffusers checkpoints, Wan diffusers runtime (/tmp/wan_venv), and ffmpeg."
+                ],
+            },
+        )
+
+    database.ensure_user(user_id)
+    database.record_uploaded_image(img_id, user_id, "vid_src", image.filename or file_name, file_name, w, h, sha)
+    job_id = uuid.uuid4().hex
+    job = database.create_job(
+        job_id,
+        "video",
+        "Queued for Wan 2.2 standalone garment/look video...",
+        engine=settings.video_model_id,
+    )
+    submit_video_from_image_job(
+        job_id=job_id,
+        user_id=user_id,
+        upload_file=file_name,
+        prompt=(prompt or "Slow 360 degree turntable spin showcase in studio light.").strip(),
+        num_frames=num_frames,
+        fps=fps,
+        seed=seed,
     )
     return job
 

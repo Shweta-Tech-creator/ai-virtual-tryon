@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/tryon_models.dart';
@@ -113,6 +116,73 @@ class AppState extends ChangeNotifier {
   List<String> get videoErrorDetails => _videoErrorDetails;
 
   Timer? _videoPollTimer;
+
+  // Cloth Redesign & Custom Logo Studio State
+  PickedImageData? _redesignSourceImage;
+  PickedImageData? get redesignSourceImage => _redesignSourceImage;
+
+  PickedImageData? _redesignedClothImage;
+  PickedImageData? get redesignedClothImage => _redesignedClothImage;
+
+  PickedImageData? _customFinalClothImage;
+  PickedImageData? get customFinalClothImage => _customFinalClothImage;
+
+  PickedImageData? get activeStudioBaseCloth => _redesignedClothImage ?? _redesignSourceImage;
+  PickedImageData? get activeStudioClothForUse =>
+      _customFinalClothImage ?? _redesignedClothImage ?? _redesignSourceImage ?? _garmentImage;
+
+  RedesignGarmentType _selectedRedesignType = RedesignGarmentType.hoodie;
+  RedesignGarmentType get selectedRedesignType => _selectedRedesignType;
+
+  String _redesignStyleNote = '';
+  String get redesignStyleNote => _redesignStyleNote;
+
+  TryOnJobStatus? _activeRedesignJob;
+  TryOnJobStatus? get activeRedesignJob => _activeRedesignJob;
+
+  bool _isRedesigningCloth = false;
+  bool get isRedesigningCloth => _isRedesigningCloth;
+
+  String? _redesignError;
+  String? get redesignError => _redesignError;
+
+  List<String> _redesignErrorDetails = const [];
+  List<String> get redesignErrorDetails => _redesignErrorDetails;
+
+  Timer? _redesignPollTimer;
+
+  PickedImageData? _logoImage;
+  PickedImageData? get logoImage => _logoImage;
+
+  double _logoX = 0.5;
+  double get logoX => _logoX;
+
+  double _logoY = 0.36;
+  double get logoY => _logoY;
+
+  double _logoScale = 0.26;
+  double get logoScale => _logoScale;
+
+  double _logoRotation = 0.0;
+  double get logoRotation => _logoRotation;
+
+  double _logoOpacity = 0.96;
+  double get logoOpacity => _logoOpacity;
+
+  bool _logoRemoveWhiteBg = true;
+  bool get logoRemoveWhiteBg => _logoRemoveWhiteBg;
+
+  LogoBlendMode _logoBlendMode = LogoBlendMode.fabricBlend;
+  LogoBlendMode get logoBlendMode => _logoBlendMode;
+
+  bool _isApplyingLogo = false;
+  bool get isApplyingLogo => _isApplyingLogo;
+
+  String? _logoError;
+  String? get logoError => _logoError;
+
+  String? _standaloneVideoUrl;
+  String? get standaloneVideoUrl => _standaloneVideoUrl;
 
   Future<void> initialize() async {
     try {
@@ -523,10 +593,346 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  void setRedesignSourceImage(PickedImageData? image) {
+    _redesignSourceImage = image;
+    _redesignedClothImage = null;
+    _customFinalClothImage = null;
+    _redesignError = null;
+    _redesignErrorDetails = const [];
+    notifyListeners();
+  }
+
+  void setSelectedRedesignType(RedesignGarmentType type) {
+    _selectedRedesignType = type;
+    notifyListeners();
+  }
+
+  void setRedesignStyleNote(String note) {
+    _redesignStyleNote = note;
+    notifyListeners();
+  }
+
+  void setLogoImage(PickedImageData? logo) {
+    _logoImage = logo;
+    _customFinalClothImage = null;
+    _logoError = null;
+    notifyListeners();
+  }
+
+  void updateLogoTransform({
+    double? x,
+    double? y,
+    double? scale,
+    double? rotation,
+    double? opacity,
+    bool? removeWhiteBg,
+    LogoBlendMode? blendMode,
+  }) {
+    if (x != null) _logoX = x.clamp(0.08, 0.92);
+    if (y != null) _logoY = y.clamp(0.08, 0.92);
+    if (scale != null) _logoScale = scale.clamp(0.08, 0.85);
+    if (rotation != null) _logoRotation = rotation.clamp(-45.0, 45.0);
+    if (opacity != null) _logoOpacity = opacity.clamp(0.15, 1.0);
+    if (removeWhiteBg != null) _logoRemoveWhiteBg = removeWhiteBg;
+    if (blendMode != null) _logoBlendMode = blendMode;
+    notifyListeners();
+  }
+
+  Future<PickedImageData?> startGarmentRedesign() async {
+    if (_redesignSourceImage == null) {
+      _redesignError = 'Please upload a garment or fabric photo first.';
+      notifyListeners();
+      return null;
+    }
+
+    _redesignPollTimer?.cancel();
+    _isRedesigningCloth = true;
+    _redesignError = null;
+    _redesignErrorDetails = const [];
+    _activeRedesignJob = TryOnJobStatus(
+      jobId: '',
+      jobType: 'redesign',
+      engine: 'SDXL ControlNet + IP-Adapter',
+      status: 'submitting',
+      stageLabel: 'Uploading fabric reference for ${_selectedRedesignType.title} conversion...',
+      progressPct: 6,
+    );
+    notifyListeners();
+
+    try {
+      final job = await _api.redesignGarment(
+        garmentImage: _redesignSourceImage!,
+        targetType: _selectedRedesignType,
+        styleNote: _redesignStyleNote,
+        seed: _seed,
+      );
+      _activeRedesignJob = job;
+      notifyListeners();
+
+      final completer = Completer<PickedImageData?>();
+      _redesignPollTimer = Timer.periodic(const Duration(milliseconds: 1200), (timer) async {
+        try {
+          final status = await _api.getJobStatus(job.jobId);
+          _activeRedesignJob = status;
+          notifyListeners();
+
+          if (status.isCompleted) {
+            timer.cancel();
+            final url = status.outputImageUrl ?? status.resultUrl;
+            if (url != null && url.isNotEmpty) {
+              final bytes = await _api.downloadBytes(url);
+              final decoded = await _decodePickedBytes(
+                bytes,
+                'redesigned_${_selectedRedesignType.apiValue}.png',
+              );
+              _redesignedClothImage = decoded;
+              _customFinalClothImage = null;
+              _isRedesigningCloth = false;
+              notifyListeners();
+              if (!completer.isCompleted) completer.complete(decoded);
+            } else {
+              _isRedesigningCloth = false;
+              _redesignError = 'Converted garment image URL missing.';
+              notifyListeners();
+              if (!completer.isCompleted) completer.complete(null);
+            }
+          } else if (status.isFailed || status.isCancelled) {
+            timer.cancel();
+            _isRedesigningCloth = false;
+            _redesignError = status.error ?? 'Garment conversion failed.';
+            _redesignErrorDetails = status.errorDetails;
+            notifyListeners();
+            if (!completer.isCompleted) completer.complete(null);
+          }
+        } catch (e) {
+          timer.cancel();
+          _isRedesigningCloth = false;
+          _redesignError = 'Polling error: $e';
+          notifyListeners();
+          if (!completer.isCompleted) completer.complete(null);
+        }
+      });
+      return await completer.future;
+    } on ApiException catch (e) {
+      _isRedesigningCloth = false;
+      _redesignError = e.message;
+      _redesignErrorDetails = e.details;
+      _activeRedesignJob = null;
+      notifyListeners();
+      return null;
+    } catch (e) {
+      _isRedesigningCloth = false;
+      _redesignError = 'Connection error: $e';
+      _activeRedesignJob = null;
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<PickedImageData?> applyLogoToCloth() async {
+    final baseCloth = activeStudioBaseCloth;
+    if (baseCloth == null || _logoImage == null) {
+      _logoError = 'Select a cloth image and a logo/design image first.';
+      notifyListeners();
+      return null;
+    }
+
+    _isApplyingLogo = true;
+    _logoError = null;
+    notifyListeners();
+
+    try {
+      final pngBytes = await _api.composeLogo(
+        garmentImage: baseCloth,
+        logoImage: _logoImage!,
+        xNorm: _logoX,
+        yNorm: _logoY,
+        scaleNorm: _logoScale,
+        rotationDeg: _logoRotation,
+        opacity: _logoOpacity,
+        removeWhiteBg: _logoRemoveWhiteBg,
+        blendMode: _logoBlendMode,
+      );
+      final out = await _decodePickedBytes(
+        pngBytes,
+        'custom_${_selectedRedesignType.apiValue}.png',
+      );
+      _customFinalClothImage = out;
+      _isApplyingLogo = false;
+      notifyListeners();
+      return out;
+    } catch (_) {
+      // Offline fallback: composite high-res logo locally on Dart Canvas so logo placement always works
+      try {
+        final localBytes = await _composeLogoLocally(baseCloth, _logoImage!);
+        final out = await _decodePickedBytes(
+          localBytes,
+          'custom_${_selectedRedesignType.apiValue}.png',
+        );
+        _customFinalClothImage = out;
+        _isApplyingLogo = false;
+        notifyListeners();
+        return out;
+      } catch (e) {
+        _isApplyingLogo = false;
+        _logoError = 'Could not composite logo: $e';
+        notifyListeners();
+        return null;
+      }
+    }
+  }
+
+  void useStudioClothInTryOn() {
+    final cloth = activeStudioClothForUse;
+    if (cloth == null) return;
+    _garmentImage = cloth;
+    _category = _selectedRedesignType.tryOnCategory;
+    _engine = TryOnEngine.auto;
+    final logoNote = _logoImage != null ? ' with custom graphic print' : '';
+    final extra = _redesignStyleNote.trim().isNotEmpty ? ' ${_redesignStyleNote.trim()}' : '';
+    _garmentDescription = '${_selectedRedesignType.title}$extra$logoNote'.trim();
+    notifyListeners();
+  }
+
+  Future<String?> startStandaloneVideoGeneration({
+    required PickedImageData sourceImage,
+    required String prompt,
+    int numFrames = 49,
+    int fps = 16,
+  }) async {
+    _videoPollTimer?.cancel();
+    _isGeneratingVideo = true;
+    _videoError = null;
+    _videoErrorDetails = const [];
+    _standaloneVideoUrl = null;
+    _activeVideoJob = const TryOnJobStatus(
+      jobId: '',
+      jobType: 'video',
+      status: 'submitting',
+      stageLabel: 'Uploading cloth image for Wan 2.2 animation...',
+      progressPct: 5,
+    );
+    notifyListeners();
+
+    try {
+      final job = await _api.generateVideoFromImage(
+        image: sourceImage,
+        prompt: prompt,
+        numFrames: numFrames,
+        fps: fps,
+        seed: _seed,
+      );
+      _activeVideoJob = job;
+      notifyListeners();
+
+      final completer = Completer<String?>();
+      _videoPollTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
+        try {
+          final status = await _api.getJobStatus(job.jobId);
+          _activeVideoJob = status;
+          notifyListeners();
+
+          if (status.isCompleted) {
+            timer.cancel();
+            _standaloneVideoUrl = status.videoUrl;
+            _isGeneratingVideo = false;
+            notifyListeners();
+            if (!completer.isCompleted) completer.complete(status.videoUrl);
+          } else if (status.isFailed || status.isCancelled) {
+            timer.cancel();
+            _isGeneratingVideo = false;
+            _videoError = status.error ?? 'Video generation failed.';
+            _videoErrorDetails = status.errorDetails;
+            notifyListeners();
+            if (!completer.isCompleted) completer.complete(null);
+          }
+        } catch (e) {
+          timer.cancel();
+          _isGeneratingVideo = false;
+          _videoError = 'Video polling error: $e';
+          notifyListeners();
+          if (!completer.isCompleted) completer.complete(null);
+        }
+      });
+      return await completer.future;
+    } on ApiException catch (e) {
+      _isGeneratingVideo = false;
+      _videoError = e.message;
+      _videoErrorDetails = e.details;
+      _activeVideoJob = null;
+      notifyListeners();
+      return null;
+    } catch (e) {
+      _isGeneratingVideo = false;
+      _videoError = 'Connection error: $e';
+      _activeVideoJob = null;
+      notifyListeners();
+      return null;
+    }
+  }
+
+  Future<PickedImageData> _decodePickedBytes(Uint8List bytes, String filename) async {
+    int? w;
+    int? h;
+    try {
+      final completer = Completer<ui.Image>();
+      ui.decodeImageFromList(bytes, completer.complete);
+      final img = await completer.future;
+      w = img.width;
+      h = img.height;
+      img.dispose();
+    } catch (_) {}
+    return PickedImageData(bytes: bytes, filename: filename, width: w, height: h);
+  }
+
+  Future<Uint8List> _composeLogoLocally(PickedImageData base, PickedImageData logo) async {
+    final c1 = Completer<ui.Image>();
+    ui.decodeImageFromList(base.bytes, c1.complete);
+    final baseImg = await c1.future;
+
+    final c2 = Completer<ui.Image>();
+    ui.decodeImageFromList(logo.bytes, c2.complete);
+    final logoImg = await c2.future;
+
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder);
+    final w = baseImg.width.toDouble();
+    final h = baseImg.height.toDouble();
+    canvas.drawImage(baseImg, Offset.zero, Paint());
+
+    final targetW = w * _logoScale;
+    final targetH = targetW * (logoImg.height / math.max(1, logoImg.width));
+    final cx = w * _logoX;
+    final cy = h * _logoY;
+
+    canvas.save();
+    canvas.translate(cx, cy);
+    canvas.rotate(_logoRotation * math.pi / 180.0);
+    final dstRect = Rect.fromCenter(center: Offset.zero, width: targetW, height: targetH);
+    final srcRect = Rect.fromLTWH(0, 0, logoImg.width.toDouble(), logoImg.height.toDouble());
+    final paint = Paint()
+      ..filterQuality = FilterQuality.high
+      ..color = Color.fromRGBO(255, 255, 255, _logoOpacity);
+    if (_logoBlendMode == LogoBlendMode.fabricBlend) {
+      paint.blendMode = BlendMode.multiply;
+    }
+    canvas.drawImageRect(logoImg, srcRect, dstRect, paint);
+    canvas.restore();
+
+    final pic = recorder.endRecording();
+    final outImg = await pic.toImage(baseImg.width, baseImg.height);
+    final byteData = await outImg.toByteData(format: ui.ImageByteFormat.png);
+    baseImg.dispose();
+    logoImg.dispose();
+    outImg.dispose();
+    return byteData!.buffer.asUint8List();
+  }
+
   @override
   void dispose() {
     _tryOnPollTimer?.cancel();
     _videoPollTimer?.cancel();
+    _redesignPollTimer?.cancel();
     super.dispose();
   }
 }

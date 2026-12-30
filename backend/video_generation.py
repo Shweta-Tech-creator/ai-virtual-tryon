@@ -47,7 +47,32 @@ def submit_video_job(
         job_id=job_id,
         result_id=result_id,
         user_id=user_id,
-        result_file=result_file,
+        image_kind="results",
+        image_file=result_file,
+        prompt=prompt,
+        num_frames=num_frames,
+        fps=fps,
+        seed=seed,
+    )
+
+
+def submit_video_from_image_job(
+    *,
+    job_id: str,
+    user_id: str,
+    upload_file: str,
+    prompt: str,
+    num_frames: int,
+    fps: int,
+    seed: int,
+) -> None:
+    _VIDEO_EXECUTOR.submit(
+        _run_video_job,
+        job_id=job_id,
+        result_id=None,
+        user_id=user_id,
+        image_kind="uploads",
+        image_file=upload_file,
         prompt=prompt,
         num_frames=num_frames,
         fps=fps,
@@ -58,9 +83,10 @@ def submit_video_job(
 def _run_video_job(
     *,
     job_id: str,
-    result_id: str,
+    result_id: str | None,
     user_id: str,
-    result_file: str,
+    image_kind: str,
+    image_file: str,
     prompt: str,
     num_frames: int,
     fps: int,
@@ -87,7 +113,7 @@ def _run_video_job(
             )
             model_registry.release_gpu_for_video_worker()
 
-            image_path = resolve_stored_file("results", result_file)
+            image_path = resolve_stored_file(image_kind, image_file)
             settings.tmp_dir.mkdir(parents=True, exist_ok=True)
             settings.videos_dir.mkdir(parents=True, exist_ok=True)
             video_id = uuid.uuid4().hex
@@ -196,21 +222,23 @@ def _run_video_job(
             else:
                 shutil.move(str(raw_mp4), str(final_mp4))
 
-            database.record_generated_video(
-                video_id=video_id,
-                result_id=result_id,
-                user_id=user_id,
-                prompt=prompt,
-                video_file=final_name,
-                fps=fps,
-                num_frames=num_frames,
-            )
+            if result_id:
+                database.record_generated_video(
+                    video_id=video_id,
+                    result_id=result_id,
+                    user_id=user_id,
+                    prompt=prompt,
+                    video_file=final_name,
+                    fps=fps,
+                    num_frames=num_frames,
+                )
             database.update_job(
                 job_id,
                 status="completed",
                 stage_label="Fashion video ready",
                 progress_pct=100,
                 result_id=result_id,
+                video_file=final_name,
             )
     except InterruptedError as exc:
         database.update_job(
