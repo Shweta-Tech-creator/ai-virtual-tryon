@@ -400,6 +400,53 @@ class IDMVTONModelRegistry:
             except Exception:
                 pass
 
+    def prepare_redesign_environment(self) -> bool:
+        """Free FASHN & move movable IDM modules to CPU; return True if IDM UNets can stay on GPU."""
+        import torch
+
+        self.fashn_pipe = None
+        self.fashn_loaded = False
+        if self.pipe is not None and self.loaded:
+            self._set_idm_movable_device("cpu")
+            if getattr(self.pipe, "text_encoder", None) is not None:
+                try:
+                    self.pipe.text_encoder.to("cpu")
+                except Exception:
+                    pass
+            if getattr(self.pipe, "text_encoder_2", None) is not None:
+                try:
+                    self.pipe.text_encoder_2.to("cpu")
+                except Exception:
+                    pass
+
+        _release_cpu_memory()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            try:
+                free_bytes, _ = torch.cuda.mem_get_info()
+                free_gb = free_bytes / (1024**3)
+            except Exception:
+                free_gb = 0.0
+        else:
+            free_gb = 0.0
+
+        try:
+            avail_ram_gb = self.refresh_hardware_status()["hardware"].get("available_ram_gb", 0.0)
+        except Exception:
+            avail_ram_gb = 0.0
+
+        if (
+            self.loaded
+            and self.pipe is not None
+            and torch.cuda.is_available()
+            and free_gb >= 8.8
+            and avail_ram_gb >= 3.5
+        ):
+            return True
+
+        self.release_gpu_for_video_worker()
+        return False
+
     def prepare_for_inference(self) -> None:
         _ensure_core_on_sys_path()
         from util.pipeline import restart_cpu_offload, torch_gc
@@ -417,8 +464,8 @@ class IDMVTONModelRegistry:
                 self.unloaded_for_fashn = False
                 self.load_error = None
                 return
-        if not settings.low_vram and self.device is not None:
-            # Restore movable modules after a prior FASHN run
+        if (not settings.low_vram or settings.load_mode == "4bit") and self.device is not None:
+            # Restore movable modules after a prior FASHN or Cloth Redesign run
             self._set_idm_movable_device(self.device)
             if self.pipe is not None and self.device.type == "cuda":
                 if getattr(self.pipe, "text_encoder", None) is not None:

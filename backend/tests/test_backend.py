@@ -969,6 +969,175 @@ class BackendApiTests(unittest.TestCase):
         self.assertTrue(modern_pipe.unloaded)
         self.assertEqual(out2.size, (64, 64))
 
+    def test_inprocess_redesign_and_prepare_redesign_environment(self):
+        import importlib.util
+        from types import ModuleType, SimpleNamespace
+        from unittest.mock import patch
+
+        import model_loader
+        from garment_redesign_worker import run_inprocess_redesign
+
+        class _TrackDevice:
+            def __init__(self, name: str):
+                self.name = name
+                self.device = "cuda"
+                self.history = []
+
+            def to(self, dev, dtype=None):
+                self.device = str(dev)
+                self.history.append(self.device)
+                return self
+
+        class _FakeTorch:
+            float16 = "fp16"
+            float32 = "fp32"
+
+            def __init__(self, free_gb: float):
+                self._free_gb = free_gb
+                self.cuda = SimpleNamespace(
+                    is_available=lambda: True,
+                    empty_cache=lambda: None,
+                    ipc_collect=lambda: None,
+                    mem_get_info=lambda: (int(self._free_gb * (1024**3)), int(15.0 * (1024**3))),
+                )
+
+            def Generator(self, device="cpu"):
+                return SimpleNamespace(manual_seed=lambda s: f"gen-{device}-{s}")
+
+        # 1. Verify prepare_redesign_environment keeps IDM-VTON resident when free VRAM >= 8.8 GiB
+        reg = model_loader.IDMVTONModelRegistry()
+        reg.loaded = True
+        reg.pipe = SimpleNamespace(
+            vae=_TrackDevice("vae"),
+            image_encoder=_TrackDevice("image_encoder"),
+            text_encoder=_TrackDevice("text_encoder"),
+            text_encoder_2=_TrackDevice("text_encoder_2"),
+        )
+        reg.openpose_model = SimpleNamespace(
+            preprocessor=SimpleNamespace(body_estimation=SimpleNamespace(model=_TrackDevice("openpose")))
+        )
+        reg.densepose_bundle = {"predictor": SimpleNamespace(model=_TrackDevice("densepose"))}
+
+        fake_torch_ok = _FakeTorch(free_gb=10.2)
+        with (
+            patch.dict(sys.modules, {"torch": fake_torch_ok}),
+            patch.object(reg, "refresh_hardware_status", return_value={"hardware": {"available_ram_gb": 6.5}}),
+        ):
+            kept = reg.prepare_redesign_environment()
+        self.assertTrue(kept)
+        self.assertTrue(reg.loaded)
+        self.assertIsNotNone(reg.pipe)
+        self.assertEqual(reg.pipe.vae.device, "cpu")
+        self.assertEqual(reg.pipe.image_encoder.device, "cpu")
+        self.assertEqual(reg.pipe.text_encoder.device, "cpu")
+        self.assertEqual(reg.pipe.text_encoder_2.device, "cpu")
+        self.assertEqual(reg.openpose_model.preprocessor.body_estimation.model.device, "cpu")
+        self.assertEqual(reg.densepose_bundle["predictor"].model.device, "cpu")
+
+        # Low-VRAM fallback (< 8.8 GiB free) unloads IDM-VTON
+        fake_torch_low = _FakeTorch(free_gb=6.0)
+        with (
+            patch.dict(sys.modules, {"torch": fake_torch_low}),
+            patch.object(reg, "refresh_hardware_status", return_value={"hardware": {"available_ram_gb": 6.5}}),
+        ):
+            kept_low = reg.prepare_redesign_environment()
+        self.assertFalse(kept_low)
+        self.assertFalse(reg.loaded)
+        self.assertIsNone(reg.pipe)
+        self.assertTrue(reg.unloaded_for_fashn)
+
+        # 2. Verify run_inprocess_redesign reuses shared encoders and swaps CLIP encoders off GPU cleanly
+        te1 = _TrackDevice("te1")
+        te2 = _TrackDevice("te2")
+        ie = _TrackDevice("ie")
+        vae = _TrackDevice("vae")
+        shared_pipe = SimpleNamespace(
+            scheduler=SimpleNamespace(config={"num_train_timesteps": 1000}),
+            vae=vae,
+            text_encoder=te1,
+            text_encoder_2=te2,
+            tokenizer="tok1",
+            tokenizer_2="tok2",
+            image_encoder=ie,
+            feature_extractor="fe",
+        )
+        encode_prompt_devices = []
+
+        class _FakeUNet:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                return _TrackDevice("sdxl_unet")
+
+        class _FakeControlNet:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                return _TrackDevice("controlnet")
+
+        class _FakeScheduler:
+            @classmethod
+            def from_config(cls, cfg):
+                return SimpleNamespace(config=cfg)
+
+        class _FakeInProcessPipe:
+            model_cpu_offload_seq = "text_encoder->text_encoder_2->unet->vae"
+
+            def __init__(self, **kwargs):
+                self.vae = kwargs.get("vae")
+                self.text_encoder = kwargs.get("text_encoder")
+                self.text_encoder_2 = kwargs.get("text_encoder_2")
+                self.feature_extractor = kwargs.get("feature_extractor")
+                self.image_encoder = kwargs.get("image_encoder")
+
+            def encode_prompt(self, *args, **kwargs):
+                encode_prompt_devices.append((self.text_encoder.device, self.text_encoder_2.device))
+                return "embeds"
+
+            def load_ip_adapter(self, path, subfolder="", weight_name="", image_encoder_folder=None):
+                assert image_encoder_folder is None
+
+            def set_ip_adapter_scale(self, scale):
+                self.scale = scale
+
+            def __call__(self, **kwargs):
+                self.encode_prompt()
+                return SimpleNamespace(images=[Image.new("RGB", (768, 1024), (80, 90, 100))])
+
+        events = []
+        extra_modules = {}
+        if importlib.util.find_spec("transformers") is None:
+            fake_transformers = ModuleType("transformers")
+            fake_transformers.CLIPImageProcessor = lambda **kw: "clip_proc"
+            extra_modules["transformers"] = fake_transformers
+
+        with patch.dict(sys.modules, extra_modules):
+            out = run_inprocess_redesign(
+                shared_pipe=shared_pipe,
+                sdxl_unet_dir=self._tmp.name,
+                controlnet_dir=self._tmp.name,
+                ip_adapter_dir=self._tmp.name,
+                source_pil=Image.new("RGB", (256, 256), (30, 60, 120)),
+                garment_type="hoodie",
+                style_note="minimal monochrome",
+                steps=22,
+                seed=42,
+                progress_cb=lambda pct, msg: events.append((pct, msg)),
+                pipeline_cls=_FakeInProcessPipe,
+                unet_cls=_FakeUNet,
+                controlnet_cls=_FakeControlNet,
+                scheduler_cls=_FakeScheduler,
+                torch_module=fake_torch_ok,
+            )
+
+        self.assertEqual(out.size, (768, 1024))
+        # Studio backdrop outside garment silhouette is forced clean white
+        self.assertGreaterEqual(min(out.getpixel((5, 5))), 245)
+        self.assertEqual(encode_prompt_devices, [("cuda", "cuda")])
+        self.assertEqual(te1.device, "cpu")
+        self.assertEqual(te2.device, "cpu")
+        self.assertEqual(ie.device, "cpu")
+        self.assertTrue(any(pct == 16 for pct, _ in events))
+        self.assertTrue(any(pct == 95 for pct, _ in events))
+
 
 if __name__ == "__main__":
     unittest.main()

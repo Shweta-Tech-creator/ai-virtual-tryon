@@ -87,8 +87,11 @@ def run_controlnet_redesign_pipeline(
     seed: int,
     device: str,
     torch_module,
+    enable_offload: bool = True,
+    progress_cb=None,
 ) -> Image.Image:
     """Attach IP-Adapter safely across diffusers versions and run ControlNet synthesis."""
+    reporter = progress_cb or emit
     call_params = inspect.signature(pipe.__call__).parameters
     ip_ready = False
 
@@ -116,7 +119,7 @@ def run_controlnet_redesign_pipeline(
 
     if ip_ready and hasattr(pipe, "encode_image"):
         offload_seq = str(getattr(pipe, "model_cpu_offload_seq", "") or "")
-        if "image_encoder" not in offload_seq and getattr(pipe, "image_encoder", None) is not None:
+        if (not enable_offload or "image_encoder" not in offload_seq) and getattr(pipe, "image_encoder", None) is not None:
             orig_encode = pipe.encode_image
 
             def _safe_encode(*args, **kwargs):
@@ -130,22 +133,24 @@ def run_controlnet_redesign_pipeline(
 
             pipe.encode_image = _safe_encode
 
-    if device == "cuda":
+    if enable_offload and device == "cuda":
         if hasattr(pipe, "enable_model_cpu_offload"):
             pipe.enable_model_cpu_offload()
         if hasattr(pipe, "enable_vae_slicing"):
             pipe.enable_vae_slicing()
+    elif device == "cuda" and hasattr(pipe, "enable_vae_slicing"):
+        pipe.enable_vae_slicing()
 
     generator = torch_module.Generator(device=device).manual_seed(int(seed))
 
     def _on_step(_pipe, step_idx: int, _timestep, kwargs):
         pct = 52 + int(((step_idx + 1) / total_steps) * 40)
-        emit(min(92, pct), f"Tailoring {garment_type} silhouette & fabric ({step_idx + 1}/{total_steps})...")
+        reporter(min(92, pct), f"Tailoring {garment_type} silhouette & fabric ({step_idx + 1}/{total_steps})...")
         return kwargs
 
     def _on_step_legacy(step_idx: int, _timestep, _latents):
         pct = 52 + int(((step_idx + 1) / total_steps) * 40)
-        emit(min(92, pct), f"Tailoring {garment_type} silhouette & fabric ({step_idx + 1}/{total_steps})...")
+        reporter(min(92, pct), f"Tailoring {garment_type} silhouette & fabric ({step_idx + 1}/{total_steps})...")
 
     base_kwargs = {
         "prompt": prompt,
@@ -181,6 +186,163 @@ def run_controlnet_redesign_pipeline(
             base_kwargs["strength"] = 0.62
             return pipe(**base_kwargs).images[0]
         raise
+
+
+def run_inprocess_redesign(
+    *,
+    shared_pipe,
+    sdxl_unet_dir: str,
+    controlnet_dir: str,
+    ip_adapter_dir: str,
+    source_pil: Image.Image,
+    garment_type: str,
+    style_note: str,
+    steps: int,
+    seed: int,
+    progress_cb=None,
+    pipeline_cls=None,
+    unet_cls=None,
+    controlnet_cls=None,
+    scheduler_cls=None,
+    torch_module=None,
+) -> Image.Image:
+    """Run Cloth Redesign in-process using already-loaded CLIP/VAE from IDM-VTON (avoids unloading IDM-VTON)."""
+    reporter = progress_cb or emit
+    if torch_module is None:
+        import torch as torch_module
+    if (
+        pipeline_cls is None
+        or unet_cls is None
+        or controlnet_cls is None
+        or scheduler_cls is None
+    ):
+        from diffusers import (
+            ControlNetModel,
+            EulerDiscreteScheduler,
+            StableDiffusionXLControlNetImg2ImgPipeline,
+            UNet2DConditionModel,
+        )
+
+        pipeline_cls = pipeline_cls or StableDiffusionXLControlNetImg2ImgPipeline
+        unet_cls = unet_cls or UNet2DConditionModel
+        controlnet_cls = controlnet_cls or ControlNetModel
+        scheduler_cls = scheduler_cls or EulerDiscreteScheduler
+    from transformers import CLIPImageProcessor
+
+    reporter(16, "Extracting seamless fabric texture & building target garment blueprint...")
+    init_img, blueprint, prompt, negative_prompt = prepare_fabric_redesign_inputs(
+        source_pil=source_pil,
+        garment_type=garment_type,
+        style_note=style_note,
+    )
+
+    device = "cuda" if torch_module.cuda.is_available() else "cpu"
+    dtype = torch_module.float16 if device == "cuda" else torch_module.float32
+    unet_root = Path(sdxl_unet_dir)
+    unet_sub = "unet" if (unet_root / "unet").is_dir() else ""
+
+    reporter(28, "Loading SDXL UNet & ControlNet Canny (reusing IDM-VTON encoders)...")
+    unet = None
+    controlnet = None
+    redesign_pipe = None
+    scheduler = scheduler_cls.from_config(shared_pipe.scheduler.config)
+    feature_extractor = getattr(shared_pipe, "feature_extractor", None) or CLIPImageProcessor(
+        size={"shortest_edge": 224},
+        crop_size={"height": 224, "width": 224},
+        do_resize=True,
+        do_center_crop=True,
+        do_normalize=True,
+        image_mean=[0.48145466, 0.4578275, 0.40821073],
+        image_std=[0.26862954, 0.26130258, 0.27577711],
+    )
+
+    try:
+        unet = unet_cls.from_pretrained(
+            str(unet_root),
+            subfolder=unet_sub or None,
+            torch_dtype=dtype,
+            variant="fp16" if dtype == torch_module.float16 else None,
+            use_safetensors=True,
+            low_cpu_mem_usage=True,
+        ).to(device)
+        controlnet = controlnet_cls.from_pretrained(
+            controlnet_dir,
+            torch_dtype=dtype,
+            variant="fp16"
+            if (Path(controlnet_dir) / "diffusion_pytorch_model.fp16.safetensors").is_file()
+            else None,
+            use_safetensors=True,
+            low_cpu_mem_usage=True,
+        ).to(device)
+        shared_pipe.vae.to(device)
+
+        redesign_pipe = build_controlnet_img2img_pipeline(
+            pipeline_cls,
+            vae=shared_pipe.vae,
+            text_encoder=shared_pipe.text_encoder,
+            text_encoder_2=shared_pipe.text_encoder_2,
+            tokenizer=shared_pipe.tokenizer,
+            tokenizer_2=shared_pipe.tokenizer_2,
+            unet=unet,
+            controlnet=controlnet,
+            scheduler=scheduler,
+            feature_extractor=feature_extractor,
+            image_encoder=shared_pipe.image_encoder,
+        )
+
+        # Keep shared CLIP text encoders on CPU except during prompt encoding to preserve VRAM headroom
+        if hasattr(redesign_pipe, "encode_prompt") and device == "cuda":
+            orig_encode_prompt = redesign_pipe.encode_prompt
+
+            def _safe_encode_prompt(*args, **kwargs):
+                if getattr(redesign_pipe, "text_encoder", None) is not None:
+                    redesign_pipe.text_encoder.to(device)
+                if getattr(redesign_pipe, "text_encoder_2", None) is not None:
+                    redesign_pipe.text_encoder_2.to(device)
+                try:
+                    return orig_encode_prompt(*args, **kwargs)
+                finally:
+                    if getattr(redesign_pipe, "text_encoder", None) is not None:
+                        redesign_pipe.text_encoder.to("cpu")
+                    if getattr(redesign_pipe, "text_encoder_2", None) is not None:
+                        redesign_pipe.text_encoder_2.to("cpu")
+                    if torch_module.cuda.is_available():
+                        torch_module.cuda.empty_cache()
+
+            redesign_pipe.encode_prompt = _safe_encode_prompt
+
+        total_steps = max(18, min(50, int(steps)))
+        reporter(48, f"Starting fast SDXL ControlNet synthesis ({total_steps} steps)...")
+        result = run_controlnet_redesign_pipeline(
+            redesign_pipe,
+            ip_adapter_dir=ip_adapter_dir,
+            prompt=prompt,
+            negative_prompt=negative_prompt,
+            init_img=init_img,
+            control_image=blueprint.control_image,
+            source_pil=source_pil,
+            garment_type=garment_type,
+            total_steps=total_steps,
+            seed=seed,
+            device=device,
+            torch_module=torch_module,
+            enable_offload=False,
+            progress_cb=reporter,
+        )
+        reporter(95, "Polishing studio backdrop & saving redesigned garment...")
+        return enforce_studio_background(result, blueprint)
+    finally:
+        for mod_name in ("text_encoder", "text_encoder_2", "image_encoder"):
+            mod = getattr(shared_pipe, mod_name, None)
+            if mod is not None:
+                try:
+                    mod.to("cpu")
+                except Exception:
+                    pass
+        del redesign_pipe, unet, controlnet, scheduler
+        gc.collect()
+        if torch_module.cuda.is_available():
+            torch_module.cuda.empty_cache()
 
 
 def run_redesign(
