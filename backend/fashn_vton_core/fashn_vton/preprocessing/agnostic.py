@@ -116,38 +116,46 @@ def _bridge_and_dilate_lower(
     lower_region: np.ndarray,
     y_start: int,
     height_scale: float,
+    max_bridge_y: Optional[int] = None,
+    skirt_flare_pad: int = 0,
 ) -> np.ndarray:
     """
-    Fill inner-leg gaps row-by-row from y_start downward across lower_region so wide/A-stance
-    trousers merge into one continuous apron, close short vertical label holes, and expand
-    strictly along silhouette contours (~9*height_scale px, within MMDiT's 12px patch) without
-    painting rectangular gray halos onto studio backgrounds.
+    Fill inner-leg gaps row-by-row from y_start downward (optionally capped at max_bridge_y)
+    across lower_region so wide/A-stance trousers or shorts merge into one continuous apron,
+    close short vertical label holes, and expand strictly along silhouette contours without
+    painting rectangular gray halos onto studio backgrounds or elbow gaps.
     """
     import cv2
 
     bridged = base_mask.copy()
+    bridge_end = bridged.shape[0] - 1 if max_bridge_y is None else min(bridged.shape[0] - 1, int(max_bridge_y))
     for row_idx in np.where(lower_region.any(axis=1))[0]:
-        if row_idx < y_start:
+        if row_idx < y_start or row_idx > bridge_end:
             continue
         cols = np.where(lower_region[row_idx])[0]
         if cols.size >= 2:
             bridged[row_idx, int(cols[0]) : int(cols[-1]) + 1] = True
 
     v_close_h = max(15, int(round(72 * height_scale)) | 1)
-    if y_start < bridged.shape[0]:
-        bridged[y_start:] = cv2.morphologyEx(
-            bridged[y_start:].astype(np.uint8),
+    if y_start <= bridge_end < bridged.shape[0]:
+        bridged[y_start : bridge_end + 1] = cv2.morphologyEx(
+            bridged[y_start : bridge_end + 1].astype(np.uint8),
             cv2.MORPH_CLOSE,
             np.ones((v_close_h, 3), dtype=np.uint8),
         ).astype(bool)
 
     edge_pad = max(3, int(round(9 * height_scale)) | 1)
     contour_mask = dilate_mask(bridged, kernel=(edge_pad, edge_pad))
+    if skirt_flare_pad > 0 and (y_start + int(round(32 * height_scale))) <= bridge_end:
+        flare_top = y_start + int(round(32 * height_scale))
+        flare_k = max(3, int(skirt_flare_pad) | 1)
+        flare_band = dilate_mask(bridged[flare_top : bridge_end + 1], kernel=(edge_pad, flare_k))
+        contour_mask[flare_top : bridge_end + 1] |= flare_band
     return asymmetric_dilate_mask(
         contour_mask,
         right=0,
         left=0,
-        up=max(1, int(round(2 * height_scale))),
+        up=max(2, int(round(6 * height_scale))),
         down=max(2, int(round(6 * height_scale))),
     )
 
@@ -233,7 +241,31 @@ def create_clothing_agnostic_image(
             y_start = int(dress_rows[0] + 0.45 * (dress_rows[-1] - dress_rows[0]))
         else:
             y_start = seg_pred.shape[0]
-        ca_mask = _bridge_and_dilate_lower(mask, lower_region, y_start=y_start, height_scale=height_scale)
+
+        cloth_only_rows = np.where(
+            np.isin(
+                seg_pred,
+                [
+                    labels_ids_dict["skirt"],
+                    labels_ids_dict["pants"],
+                    labels_ids_dict["dress"],
+                ],
+            ).any(axis=1)
+        )[0]
+        y_cloth_bot = int(cloth_only_rows[-1]) if len(cloth_only_rows) else y_start
+        y_leg_bot = int(leg_rows[-1]) if len(leg_rows) else y_cloth_bot
+        max_bridge_y = max(
+            y_cloth_bot,
+            y_start + int(round(0.72 * max(0, y_leg_bot - y_start))),
+        )
+        ca_mask = _bridge_and_dilate_lower(
+            mask,
+            lower_region,
+            y_start=y_start,
+            height_scale=height_scale,
+            max_bridge_y=max_bridge_y,
+            skirt_flare_pad=max(9, int(round(18 * height_scale))),
+        )
     else:
         bounded_mask = create_bounded_mask(mask)
         scaled_brush_radius = max(1, int(18 * height_scale))

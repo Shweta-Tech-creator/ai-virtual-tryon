@@ -139,19 +139,29 @@ def should_use_maskless_dress(person_seg: np.ndarray) -> bool:
     Decide whether auto-mode dresses (one-pieces) try-on should run maskless (True)
     or erase existing clothes first (False).
 
-    When the person wears pants/jeans/trousers or a bulky/long dress or skirt, maskless
-    generation can retain trouser silhouettes underneath a shorter dress. Returning False
-    engages tight contour-following + leg-gap-bridged erasure so pant legs are cleanly
-    replaced with the dress and natural bare legs.
+    Measures garment pixel ratios relative to person foreground area (`person_seg > 0`)
+    as well as total frame so full-body outdoor photos wearing shorts, mini-skirts,
+    tank tops, or jeans still engage clean erasure instead of bleeding through the dress.
     """
     from fashn_human_parser import LABELS_TO_IDS
 
     total_pixels = max(1, person_seg.size)
-    pants_ratio = float(np.sum(person_seg == LABELS_TO_IDS["pants"])) / total_pixels
-    dress_ratio = float(np.sum(person_seg == LABELS_TO_IDS["dress"])) / total_pixels
-    skirt_ratio = float(np.sum(person_seg == LABELS_TO_IDS["skirt"])) / total_pixels
+    person_pixels = max(1, int(np.sum(person_seg > 0)))
 
-    if pants_ratio >= 0.03 or dress_ratio >= 0.08 or skirt_ratio >= 0.08:
+    pants_px = float(np.sum(person_seg == LABELS_TO_IDS["pants"]))
+    dress_px = float(np.sum(person_seg == LABELS_TO_IDS["dress"]))
+    skirt_px = float(np.sum(person_seg == LABELS_TO_IDS["skirt"]))
+    top_px = float(np.sum(person_seg == LABELS_TO_IDS["top"]))
+
+    if (
+        (pants_px / total_pixels) >= 0.02
+        or (dress_px / total_pixels) >= 0.05
+        or (skirt_px / total_pixels) >= 0.05
+        or (pants_px / person_pixels) >= 0.015
+        or (skirt_px / person_pixels) >= 0.03
+        or (dress_px / person_pixels) >= 0.04
+        or (top_px / person_pixels) >= 0.04
+    ):
         return False
     return not _person_has_wide_flared_trousers(person_seg)
 

@@ -208,9 +208,9 @@ def extract_isolated_flat_emblem(
         cw = int(stats[lbl, cv2.CC_STAT_WIDTH])
         ch = int(stats[lbl, cv2.CC_STAT_HEIGHT])
         area = int(stats[lbl, cv2.CC_STAT_AREA])
-        if area < max(120, int(0.007 * fg_area)):
+        if area < max(100, int(0.0018 * fg_area)):
             continue
-        if cw < 0.07 * torso_w or cw > 0.68 * gw or ch < 0.04 * gh or ch > 0.48 * gh:
+        if cw < 0.045 * torso_w or cw > 0.68 * gw or ch < 0.03 * gh or ch > 0.48 * gh:
             continue
         aspect = cw / max(1.0, float(ch))
         if aspect < 0.30 or aspect > 3.6:
@@ -437,11 +437,27 @@ def _estimate_logo_geometry(
     gw_f = max(16.0, float(gx1 - gx0))
     rel_box_x = (cx_flat - gx0) / gw_f
     rel_box_y = (cy_flat - y_sh_flat) / max(16.0, float(gy1) - y_sh_flat)
-    torso_w_m = 0.72 * mw
+
+    # For flared dresses without keypoints, measure worn bodice/waist width instead of widest hem
+    bodice_w = mw
+    if category == "dresses" and mh >= 40:
+        row_spans = []
+        r0 = int(round(my0 + 0.14 * mh))
+        r1 = int(round(min(height_m, my0 + 0.44 * mh)))
+        for ry in range(max(0, r0), max(1, r1)):
+            cols = np.where(cloth_mask[ry])[0]
+            if cols.size >= 6:
+                row_spans.append(float(cols[-1] - cols[0] + 1))
+        if row_spans:
+            bodice_w = float(np.median(row_spans))
+
+    torso_w_m = 0.72 * bodice_w if category != "dresses" else bodice_w
     torso_h_m = mh
     est_cx = mx0 + rel_box_x * mw
     est_cy = my0 + rel_box_y * mh
-    est_w = float(np.clip((logo_w_flat / gw_f) * mw, 16.0, 0.85 * width_m))
+    scale_denom = torso_w_flat if category == "dresses" else gw_f
+    scale_num = bodice_w if category == "dresses" else mw
+    est_w = float(np.clip((logo_w_flat / max(16.0, scale_denom)) * scale_num, 14.0, 0.85 * width_m))
     return {
         "cx": est_cx,
         "cy": est_cy,
@@ -622,7 +638,7 @@ def _locate_rendered_logo(
             match_cy = ry0 + (max_loc[1] + bh * 0.5) / pyr
             best_params = (match_cx, match_cy, cand_w_full, cand_h_full, cand_angle)
 
-    for s_mul in (0.46, 0.57, 0.68, 0.80, 0.92, 1.04, 1.18, 1.35):
+    for s_mul in (0.34, 0.44, 0.56, 0.68, 0.80, 0.92, 1.05, 1.20, 1.36):
         for d_ang in (-12.0, -6.0, 0.0, 6.0, 12.0):
             _eval_candidate(est_w * s_mul, est_h * s_mul, base_angle + d_ang)
 

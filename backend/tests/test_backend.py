@@ -264,10 +264,16 @@ class BackendApiTests(unittest.TestCase):
         self.assertFalse(should_use_maskless_dress(person_seg=wide_seg))
         shorts_person = np.zeros((100, 100), dtype=np.int32)
         shorts_person[15:40, 38:62] = LABELS_TO_IDS["top"]
-        shorts_person[40:50, 38:62] = LABELS_TO_IDS["pants"]  # small shorts < 3%
+        shorts_person[40:50, 38:62] = LABELS_TO_IDS["pants"]  # small shorts on full-body photo
         shorts_person[50:90, 38:48] = LABELS_TO_IDS["legs"]
         shorts_person[50:90, 52:62] = LABELS_TO_IDS["legs"]
-        self.assertTrue(should_use_maskless_dress(person_seg=shorts_person))
+        # Wearing shorts + top must erase existing shorts/top so the dress skirt does not split
+        self.assertFalse(should_use_maskless_dress(person_seg=shorts_person))
+
+        unclothed_silhouette = np.zeros((100, 100), dtype=np.int32)
+        unclothed_silhouette[15:45, 38:62] = LABELS_TO_IDS["torso"]
+        unclothed_silhouette[45:90, 38:48] = LABELS_TO_IDS["legs"]
+        self.assertTrue(should_use_maskless_dress(person_seg=unclothed_silhouette))
         self.assertFalse(
             should_use_maskless_lower_body(
                 person_seg=wide_seg,
@@ -418,6 +424,35 @@ class BackendApiTests(unittest.TestCase):
         # Hands on hips and boots stay protected
         self.assertEqual(int(ca[340, 222, 0]), 190)
         self.assertEqual(int(ca[820, 288, 0]), 15)
+
+        # Full-body outdoor portrait with tiny denim shorts (<2% of total pixels):
+        # should_use_maskless_dress MUST still return False so shorts don't cut open the dress skirt!
+        import fashn_vton_service
+
+        seg_outdoor = np.zeros((864, 576), dtype=np.uint8)
+        seg_outdoor[90:155, 268:308] = 1     # face
+        seg_outdoor[190:290, 256:320] = 3    # small tank top (~1.3% total)
+        seg_outdoor[290:360, 250:326] = 6    # mini denim shorts (~1.1% total)
+        seg_outdoor[360:770, 252:282] = 14   # right bare leg
+        seg_outdoor[360:770, 294:324] = 14   # left bare leg (separated ankles)
+        seg_outdoor[770:820, 250:326] = 15   # heels
+        self.assertFalse(fashn_vton_service.should_use_maskless_dress(seg_outdoor))
+
+        img_outdoor = np.full((864, 576, 3), 215, dtype=np.uint8)
+        img_outdoor[290:360, 250:326] = 45   # dark blue denim shorts
+        ca_out = create_clothing_agnostic_image(
+            img_np=img_outdoor,
+            seg_pred=seg_outdoor,
+            labels_to_segment_indices=[3, 4, 5, 6, 7, 10],
+            body_coverage="full",
+            disable_masking=False,
+        )
+        # Shorts + thigh/knee inner-leg gap are bridged cleanly into solid 127 gray (zero shorts V-notch)
+        self.assertEqual(int(ca_out[330, 288, 0]), 127)
+        self.assertEqual(int(ca_out[480, 288, 0]), 127)
+        # Patio gap between separated ankles below knees (~y=720) & shoes remain untouched
+        self.assertEqual(int(ca_out[720, 288, 0]), 215)
+        self.assertEqual(int(ca_out[795, 288, 0]), 215)
 
     def test_refine_upper_shoulder_mask_covers_sleeveless_shoulder_skin(self):
         import numpy as np
