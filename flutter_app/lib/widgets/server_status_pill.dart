@@ -48,12 +48,15 @@ class ServerStatusPill extends StatelessWidget {
               decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle),
             ),
             const SizedBox(width: 8),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-                color: dotColor is MaterialColor ? dotColor.shade700 : dotColor,
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: dotColor is MaterialColor ? dotColor.shade700 : dotColor,
+                ),
               ),
             ),
           ],

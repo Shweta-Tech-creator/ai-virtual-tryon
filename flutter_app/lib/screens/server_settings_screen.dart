@@ -52,6 +52,31 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
+                  'Wardrobe Profile',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 10),
+                _InfoRow('Stylist Name', state.userDisplayName),
+                _InfoRow('Wardrobe ID', state.userEmail),
+                _InfoRow('Preferred Focus', state.preferredStyle),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: state.signOutWardrobe,
+                  icon: const Icon(Icons.logout_rounded),
+                  label: const Text('Sign Out to Wardrobe Login'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
                   'Appearance',
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
                 ),

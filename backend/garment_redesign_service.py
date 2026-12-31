@@ -152,7 +152,12 @@ def _run_redesign_job(
 
             rc = proc.wait()
             if rc != 0:
-                tail = "\n".join(tail_logs) or f"Worker exited with status {rc}."
+                err_lines = [ln for ln in tail_logs if "GARMENT_REDESIGN_ERROR:" in ln]
+                clean_lines = [
+                    ln for ln in tail_logs
+                    if "FutureWarning:" not in ln and "_register_pytree_node" not in ln and "torch.utils._pytree" not in ln
+                ]
+                tail = "\n".join(err_lines or clean_lines[-15:] or list(tail_logs)) or f"Worker exited with status {rc}."
                 raise RuntimeError(f"Garment redesign worker failed (exit {rc}): {tail}")
             if not out_path.is_file():
                 raise RuntimeError("Garment redesign worker finished without producing output PNG.")

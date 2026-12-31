@@ -810,6 +810,165 @@ class BackendApiTests(unittest.TestCase):
             if not h_resp.json()["video_ready"]:
                 self.assertEqual(vid_resp.status_code, 503)
 
+    def test_redesign_worker_diffusers_025_compatibility(self):
+        from types import SimpleNamespace
+        from garment_redesign_worker import (
+            build_controlnet_img2img_pipeline,
+            run_controlnet_redesign_pipeline,
+        )
+
+        # Simulate diffusers 0.25.1 pipeline lacking feature_extractor/image_encoder/__call__ ip_adapter_image
+        class LegacyPipe025:
+            def __init__(
+                self,
+                vae,
+                text_encoder,
+                text_encoder_2,
+                tokenizer,
+                tokenizer_2,
+                unet,
+                controlnet,
+                scheduler,
+                requires_aesthetics_score=False,
+                force_zeros_for_empty_prompt=True,
+                add_watermarker=None,
+            ):
+                self.vae = vae
+                self.unet = unet
+                self.controlnet = controlnet
+                self.called_kwargs = None
+
+            def __call__(
+                self,
+                prompt,
+                negative_prompt,
+                image,
+                control_image,
+                strength,
+                controlnet_conditioning_scale,
+                guidance_scale,
+                num_inference_steps,
+                generator,
+                callback=None,
+                callback_steps=1,
+            ):
+                self.called_kwargs = {
+                    "strength": strength,
+                    "callback": callback,
+                    "callback_steps": callback_steps,
+                }
+                if callback:
+                    callback(0, 0, None)
+                return SimpleNamespace(images=[Image.new("RGB", (64, 64), (10, 20, 30))])
+
+        fake_torch = SimpleNamespace(
+            cuda=SimpleNamespace(is_available=lambda: False, empty_cache=lambda: None),
+            Generator=lambda device="cpu": SimpleNamespace(manual_seed=lambda s: f"gen-{device}-{s}"),
+        )
+        pipe = build_controlnet_img2img_pipeline(
+            LegacyPipe025,
+            vae="vae",
+            text_encoder="te1",
+            text_encoder_2="te2",
+            tokenizer="tok1",
+            tokenizer_2="tok2",
+            unet="unet",
+            controlnet="cn",
+            scheduler="sched",
+            feature_extractor="fe",
+            image_encoder="ie",
+        )
+        self.assertEqual(pipe.feature_extractor, "fe")
+        self.assertEqual(pipe.image_encoder, "ie")
+
+        out = run_controlnet_redesign_pipeline(
+            pipe,
+            ip_adapter_dir="/tmp/ip",
+            prompt="hoodie",
+            negative_prompt="bad",
+            init_img=Image.new("RGB", (64, 64)),
+            control_image=Image.new("RGB", (64, 64)),
+            source_pil=Image.new("RGB", (64, 64)),
+            garment_type="hoodie",
+            total_steps=20,
+            seed=42,
+            device="cpu",
+            torch_module=fake_torch,
+        )
+        self.assertEqual(out.size, (64, 64))
+        self.assertEqual(pipe.called_kwargs["strength"], 0.62)
+        self.assertIsNotNone(pipe.called_kwargs["callback"])
+
+        # Also simulate newer/IP-Adapter pipeline where load_ip_adapter raises or succeeds with fallback
+        class ModernPipeWithFailingIP:
+            model_cpu_offload_seq = "text_encoder->text_encoder_2->unet->vae"
+
+            def __init__(self, **kwargs):
+                self.init_kwargs = kwargs
+                self.feature_extractor = kwargs.get("feature_extractor")
+                self.image_encoder = kwargs.get("image_encoder")
+                self.ip_loaded = False
+                self.unloaded = False
+
+            def load_ip_adapter(self, path, subfolder="", weight_name="", image_encoder_folder="image_encoder"):
+                self.ip_loaded = True
+                assert image_encoder_folder is None
+
+            def set_ip_adapter_scale(self, scale):
+                self.scale = scale
+
+            def unload_ip_adapter(self):
+                self.unloaded = True
+
+            def __call__(
+                self,
+                prompt,
+                negative_prompt,
+                image,
+                control_image,
+                strength,
+                controlnet_conditioning_scale,
+                guidance_scale,
+                num_inference_steps,
+                generator,
+                ip_adapter_image=None,
+                callback_on_step_end=None,
+            ):
+                if ip_adapter_image is not None:
+                    raise RuntimeError("simulated ip_adapter mismatch")
+                return SimpleNamespace(images=[Image.new("RGB", (64, 64), (40, 50, 60))])
+
+        modern_pipe = build_controlnet_img2img_pipeline(
+            ModernPipeWithFailingIP,
+            vae="vae",
+            text_encoder="te1",
+            text_encoder_2="te2",
+            tokenizer="tok1",
+            tokenizer_2="tok2",
+            unet="unet",
+            controlnet="cn",
+            scheduler="sched",
+            feature_extractor="fe",
+            image_encoder="ie",
+        )
+        out2 = run_controlnet_redesign_pipeline(
+            modern_pipe,
+            ip_adapter_dir="/tmp/ip",
+            prompt="shirt",
+            negative_prompt="bad",
+            init_img=Image.new("RGB", (64, 64)),
+            control_image=Image.new("RGB", (64, 64)),
+            source_pil=Image.new("RGB", (64, 64)),
+            garment_type="shirt",
+            total_steps=20,
+            seed=7,
+            device="cpu",
+            torch_module=fake_torch,
+        )
+        self.assertTrue(modern_pipe.ip_loaded)
+        self.assertTrue(modern_pipe.unloaded)
+        self.assertEqual(out2.size, (64, 64))
+
 
 if __name__ == "__main__":
     unittest.main()

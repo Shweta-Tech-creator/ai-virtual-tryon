@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'models/tryon_models.dart';
+import 'screens/auth_splash_screen.dart';
 import 'screens/cloth_studio_screen.dart';
 import 'screens/fashion_video_screen.dart';
 import 'screens/gallery_screen.dart';
@@ -16,9 +17,14 @@ void main() {
 }
 
 class VirtualTryOnApp extends StatefulWidget {
-  const VirtualTryOnApp({super.key, this.appState});
+  const VirtualTryOnApp({
+    super.key,
+    this.appState,
+    this.skipInitialSplash = false,
+  });
 
   final AppState? appState;
+  final bool skipInitialSplash;
 
   @override
   State<VirtualTryOnApp> createState() => _VirtualTryOnAppState();
@@ -26,10 +32,12 @@ class VirtualTryOnApp extends StatefulWidget {
 
 class _VirtualTryOnAppState extends State<VirtualTryOnApp> {
   late final AppState _state;
+  late bool _showSplash;
 
   @override
   void initState() {
     super.initState();
+    _showSplash = !widget.skipInitialSplash;
     _state = widget.appState ?? AppState();
     _state.initialize();
   }
@@ -48,13 +56,39 @@ class _VirtualTryOnAppState extends State<VirtualTryOnApp> {
       value: _state,
       child: Consumer<AppState>(
         builder: (context, state, _) {
+          final showEntry = _showSplash || !state.isLoggedIn;
           return MaterialApp(
             title: 'Atelier VTON — IDM-VTON',
             debugShowCheckedModeBanner: false,
             theme: AppTheme.light(),
             darkTheme: AppTheme.dark(),
             themeMode: state.themeMode,
-            home: const MainShell(),
+            home: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 360),
+              child: showEntry
+                  ? AtelierSplashAndLoginScreen(
+                      key: const ValueKey('entry_splash_login'),
+                      showSplash: _showSplash,
+                      onSplashCompleted: () {
+                        if (mounted) {
+                          setState(() => _showSplash = false);
+                        }
+                      },
+                      onReplaySplash: () {
+                        if (mounted) {
+                          setState(() => _showSplash = true);
+                        }
+                      },
+                    )
+                  : MainShell(
+                      key: const ValueKey('main_atelier_shell'),
+                      onReplaySplash: () {
+                        if (mounted) {
+                          setState(() => _showSplash = true);
+                        }
+                      },
+                    ),
+            ),
           );
         },
       ),
@@ -63,7 +97,9 @@ class _VirtualTryOnAppState extends State<VirtualTryOnApp> {
 }
 
 class MainShell extends StatefulWidget {
-  const MainShell({super.key});
+  const MainShell({super.key, required this.onReplaySplash});
+
+  final VoidCallback onReplaySplash;
 
   @override
   State<MainShell> createState() => _MainShellState();
@@ -172,6 +208,98 @@ class _MainShellState extends State<MainShell> {
           appBar: AppBar(
             title: const Text('Atelier VTON'),
             actions: [
+              PopupMenuButton<String>(
+                tooltip: 'Wardrobe Account',
+                onSelected: (action) {
+                  if (action == 'replay_splash') {
+                    widget.onReplaySplash();
+                  } else if (action == 'sign_out') {
+                    state.signOutWardrobe();
+                  }
+                },
+                itemBuilder: (_) => [
+                  PopupMenuItem<String>(
+                    enabled: false,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          state.userDisplayName,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            color: Theme.of(context).colorScheme.onSurface,
+                          ),
+                        ),
+                        Text(
+                          '${state.userEmail} • ${state.preferredStyle}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Theme.of(context)
+                                .colorScheme
+                                .onSurface
+                                .withValues(alpha: 0.72),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuDivider(),
+                  const PopupMenuItem<String>(
+                    value: 'replay_splash',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.play_circle_outline, size: 18),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Replay Clothing Splash',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'sign_out',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.logout_rounded, size: 18),
+                        SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Sign Out to Login',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.checkroom_rounded, size: 18),
+                      const SizedBox(width: 6),
+                      Text(
+                        state.userDisplayName.split(' ').first,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const Icon(Icons.arrow_drop_down_rounded, size: 18),
+                    ],
+                  ),
+                ),
+              ),
               IconButton(
                 tooltip: isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode',
                 onPressed: state.toggleThemeMode,

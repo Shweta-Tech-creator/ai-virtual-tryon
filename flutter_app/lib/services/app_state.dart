@@ -13,9 +13,25 @@ class AppState extends ChangeNotifier {
 
   static const _prefServerUrl = 'server_url';
   static const _prefThemeMode = 'theme_mode';
+  static const _prefLoggedIn = 'is_logged_in';
+  static const _prefUserEmail = 'user_email';
+  static const _prefUserName = 'user_display_name';
+  static const _prefUserStyle = 'user_preferred_style';
 
   final TryOnApiClient _api;
   TryOnApiClient get api => _api;
+
+  bool _isLoggedIn = false;
+  bool get isLoggedIn => _isLoggedIn;
+
+  String _userEmail = 'stylist@ateliervton.com';
+  String get userEmail => _userEmail;
+
+  String _userDisplayName = 'Atelier Stylist';
+  String get userDisplayName => _userDisplayName;
+
+  String _preferredStyle = 'All Outfits';
+  String get preferredStyle => _preferredStyle;
 
   ThemeMode _themeMode = ThemeMode.system;
   ThemeMode get themeMode => _themeMode;
@@ -198,12 +214,65 @@ class AppState extends ChangeNotifier {
       } else if (savedTheme == 'dark') {
         _themeMode = ThemeMode.dark;
       }
+      _isLoggedIn = prefs.getBool(_prefLoggedIn) ?? false;
+      final savedEmail = prefs.getString(_prefUserEmail);
+      if (savedEmail != null && savedEmail.trim().isNotEmpty) {
+        _userEmail = savedEmail.trim();
+      }
+      final savedName = prefs.getString(_prefUserName);
+      if (savedName != null && savedName.trim().isNotEmpty) {
+        _userDisplayName = savedName.trim();
+      }
+      final savedStyle = prefs.getString(_prefUserStyle);
+      if (savedStyle != null && savedStyle.trim().isNotEmpty) {
+        _preferredStyle = savedStyle.trim();
+      }
     } catch (_) {}
     notifyListeners();
     await Future.wait([
       refreshHealth(),
       refreshGallery(),
     ]);
+  }
+
+  /// Signs in to the local wardrobe workspace and persists preferences.
+  Future<void> signInWardrobe({
+    required String email,
+    String? displayName,
+    String preferredStyle = 'All Outfits',
+  }) async {
+    final cleanEmail =
+        email.trim().isEmpty ? 'stylist@ateliervton.com' : email.trim();
+    final derivedName = cleanEmail.contains('@')
+        ? cleanEmail.split('@').first.replaceAll('.', ' ').trim()
+        : cleanEmail;
+    final cleanName = (displayName != null && displayName.trim().isNotEmpty)
+        ? displayName.trim()
+        : (derivedName.isEmpty
+            ? 'Atelier Stylist'
+            : '${derivedName[0].toUpperCase()}${derivedName.substring(1)}');
+    _isLoggedIn = true;
+    _userEmail = cleanEmail;
+    _userDisplayName = cleanName;
+    _preferredStyle = preferredStyle;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefLoggedIn, true);
+      await prefs.setString(_prefUserEmail, _userEmail);
+      await prefs.setString(_prefUserName, _userDisplayName);
+      await prefs.setString(_prefUserStyle, _preferredStyle);
+    } catch (_) {}
+  }
+
+  /// Signs out back to the clothes-themed wardrobe login screen.
+  Future<void> signOutWardrobe() async {
+    _isLoggedIn = false;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefLoggedIn, false);
+    } catch (_) {}
   }
 
   Future<void> toggleThemeMode() async {
