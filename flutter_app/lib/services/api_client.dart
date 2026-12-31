@@ -78,6 +78,15 @@ class TryOnApiClient {
     required bool autoMask,
     required bool autoCrop,
     bool allowUntucked = true,
+    PickedImageData? logoImage,
+    String preserveLogo = 'auto',
+    double logoXNorm = 0.5,
+    double logoYNorm = 0.36,
+    double logoScaleNorm = 0.28,
+    double logoRotationDeg = 0.0,
+    double logoOpacity = 0.96,
+    bool logoRemoveWhiteBg = true,
+    LogoBlendMode logoBlendMode = LogoBlendMode.fabricBlend,
     String userId = 'local_atelier_user',
   }) async {
     final uri = Uri.parse('$_baseUrl/api/v1/try-on');
@@ -93,6 +102,14 @@ class TryOnApiClient {
       ..fields['auto_mask'] = autoMask.toString()
       ..fields['auto_crop'] = autoCrop.toString()
       ..fields['allow_untucked'] = allowUntucked.toString()
+      ..fields['preserve_logo'] = preserveLogo
+      ..fields['logo_x_norm'] = logoXNorm.toStringAsFixed(4)
+      ..fields['logo_y_norm'] = logoYNorm.toStringAsFixed(4)
+      ..fields['logo_scale_norm'] = logoScaleNorm.toStringAsFixed(4)
+      ..fields['logo_rotation_deg'] = logoRotationDeg.toStringAsFixed(2)
+      ..fields['logo_opacity'] = logoOpacity.toStringAsFixed(3)
+      ..fields['logo_remove_white_bg'] = logoRemoveWhiteBg.toString()
+      ..fields['logo_blend_mode'] = logoBlendMode.apiValue
       ..fields['user_id'] = userId
       ..files.add(http.MultipartFile.fromBytes(
         'person_image',
@@ -104,6 +121,13 @@ class TryOnApiClient {
         garmentImage.bytes,
         filename: garmentImage.filename,
       ));
+    if (logoImage != null) {
+      req.files.add(http.MultipartFile.fromBytes(
+        'logo_image',
+        logoImage.bytes,
+        filename: logoImage.filename,
+      ));
+    }
 
     final streamed = await _client.send(req).timeout(const Duration(seconds: 30));
     final resp = await http.Response.fromStream(streamed);

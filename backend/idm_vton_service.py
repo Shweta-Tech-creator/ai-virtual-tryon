@@ -7,6 +7,7 @@ from config import settings
 from garment_processing import prepare_garment_inputs
 from human_parsing import compute_clothing_mask, run_human_parsing
 from image_storage import cleanup_temp_files, save_pil_result
+from logo_reprojector import apply_tryon_logo_preservation
 from model_loader import model_registry
 from pose_detection import run_densepose_image, run_openpose_keypoints
 from preprocessing import preprocess_person_image, stitch_generated_result
@@ -34,6 +35,7 @@ def submit_tryon_job(
     auto_mask: bool,
     auto_crop: bool,
     allow_untucked: bool = True,
+    logo_spec: dict | None = None,
 ) -> None:
     _EXECUTOR.submit(
         _run_tryon_pipeline_job,
@@ -54,6 +56,7 @@ def submit_tryon_job(
         auto_mask=auto_mask,
         auto_crop=auto_crop,
         allow_untucked=allow_untucked,
+        logo_spec=logo_spec,
     )
 
 
@@ -81,6 +84,7 @@ def _run_tryon_pipeline_job(
     auto_mask: bool,
     auto_crop: bool,
     allow_untucked: bool = True,
+    logo_spec: dict | None = None,
 ) -> None:
     try:
         if (not model_registry.loaded or model_registry.pipe is None) and not model_registry.unloaded_for_fashn:
@@ -264,12 +268,27 @@ def _run_tryon_pipeline_job(
                         )[0]
 
             _abort_if_cancelled(job_id)
+            gen_img = apply_tryon_logo_preservation(
+                generated_pil=images[0],
+                garment_pil=garment_pil,
+                category=garment_inputs.category,
+                logo_spec=logo_spec,
+                keypoints=keypoints,
+                parse_fn=lambda img: (run_human_parsing(model_registry.parsing_model, img)[0], "schp"),
+                progress_cb=lambda: database.update_job(
+                    job_id,
+                    stage_label="Preserving crisp original logo onto worn garment...",
+                    progress_pct=95,
+                ),
+            )
+
+            _abort_if_cancelled(job_id)
             database.update_job(
                 job_id,
                 stage_label="Stitching & saving generated try-on image...",
                 progress_pct=96,
             )
-            final_img = stitch_generated_result(images[0], stitch_meta)
+            final_img = stitch_generated_result(gen_img, stitch_meta)
             result_id = uuid.uuid4().hex
             result_file = save_pil_result(final_img, "results", f"tryon_{result_id}")
             mask_file = save_pil_result(mask_gray, "masks", f"mask_{result_id}")

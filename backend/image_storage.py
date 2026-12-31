@@ -56,6 +56,28 @@ def validate_and_store_upload(raw_bytes: bytes, prefix: str) -> tuple[str, str, 
     return file_id, filename, width, height, digest, img
 
 
+def decode_rgba_upload(raw_bytes: bytes, prefix: str = "logo") -> Image.Image:
+    """Validate and decode an uploaded graphic/logo while preserving its RGBA alpha channel."""
+    if not raw_bytes:
+        raise ValueError(f"Uploaded {prefix} file is empty.")
+    if len(raw_bytes) > settings.max_upload_bytes:
+        raise ValueError(
+            f"Uploaded {prefix} exceeds maximum allowed size ({settings.max_upload_bytes // (1024 * 1024)} MB)."
+        )
+    try:
+        img = Image.open(io.BytesIO(raw_bytes))
+        img.verify()
+        img = Image.open(io.BytesIO(raw_bytes))
+        img = ImageOps.exif_transpose(img).convert("RGBA")
+    except Exception as exc:
+        raise ValueError(f"Invalid or unsupported {prefix} image file: {exc}") from exc
+
+    width, height = img.size
+    if width < 16 or height < 16:
+        raise ValueError(f"Uploaded {prefix} image is too small ({width}x{height}); minimum is 16x16.")
+    return img
+
+
 def save_pil_result(image: Image.Image, folder_kind: str, stem: str) -> str:
     ensure_storage_dirs()
     target_dir = ALLOWED_KINDS[folder_kind]

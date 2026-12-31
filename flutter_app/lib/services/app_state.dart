@@ -91,6 +91,34 @@ class AppState extends ChangeNotifier {
   bool _allowUntucked = true;
   bool get allowUntucked => _allowUntucked;
 
+  // Pixel-exact logo lock for Try-On (populated automatically from Cloth Studio or manual upload)
+  PickedImageData? _attachedLogoImage;
+  PickedImageData? get attachedLogoImage => _attachedLogoImage;
+
+  double _attachedLogoX = 0.5;
+  double get attachedLogoX => _attachedLogoX;
+
+  double _attachedLogoY = 0.36;
+  double get attachedLogoY => _attachedLogoY;
+
+  double _attachedLogoScale = 0.26;
+  double get attachedLogoScale => _attachedLogoScale;
+
+  double _attachedLogoRotation = 0.0;
+  double get attachedLogoRotation => _attachedLogoRotation;
+
+  double _attachedLogoOpacity = 0.96;
+  double get attachedLogoOpacity => _attachedLogoOpacity;
+
+  bool _attachedLogoRemoveWhiteBg = true;
+  bool get attachedLogoRemoveWhiteBg => _attachedLogoRemoveWhiteBg;
+
+  LogoBlendMode _attachedLogoBlendMode = LogoBlendMode.fabricBlend;
+  LogoBlendMode get attachedLogoBlendMode => _attachedLogoBlendMode;
+
+  bool _preserveLogo = true;
+  bool get preserveLogo => _preserveLogo;
+
   // Screen 5: Try-On Job State
   TryOnJobStatus? _activeTryOnJob;
   TryOnJobStatus? get activeTryOnJob => _activeTryOnJob;
@@ -350,6 +378,27 @@ class AppState extends ChangeNotifier {
 
   void setGarmentImage(PickedImageData? image) {
     _garmentImage = image;
+    _attachedLogoImage = null;
+    notifyListeners();
+  }
+
+  void setPreserveLogo(bool value) {
+    _preserveLogo = value;
+    notifyListeners();
+  }
+
+  void setAttachedLogo(PickedImageData? logo) {
+    _attachedLogoImage = logo;
+    if (logo != null) {
+      _preserveLogo = true;
+      _attachedLogoX = 0.5;
+      _attachedLogoY = 0.36;
+      _attachedLogoScale = 0.26;
+      _attachedLogoRotation = 0.0;
+      _attachedLogoOpacity = 0.96;
+      _attachedLogoRemoveWhiteBg = true;
+      _attachedLogoBlendMode = LogoBlendMode.fabricBlend;
+    }
     notifyListeners();
   }
 
@@ -418,6 +467,7 @@ class AppState extends ChangeNotifier {
 
   void resetForAnotherGarment() {
     _garmentImage = null;
+    _attachedLogoImage = null;
     _garmentDescription = '';
     _engine = TryOnEngine.auto;
     _garmentPhotoType = GarmentPhotoType.auto;
@@ -474,6 +524,15 @@ class AppState extends ChangeNotifier {
         autoMask: _autoMask,
         autoCrop: _autoCrop,
         allowUntucked: _allowUntucked,
+        logoImage: _preserveLogo ? _attachedLogoImage : null,
+        preserveLogo: _preserveLogo ? 'auto' : 'false',
+        logoXNorm: _attachedLogoX,
+        logoYNorm: _attachedLogoY,
+        logoScaleNorm: _attachedLogoScale,
+        logoRotationDeg: _attachedLogoRotation,
+        logoOpacity: _attachedLogoOpacity,
+        logoRemoveWhiteBg: _attachedLogoRemoveWhiteBg,
+        logoBlendMode: _attachedLogoBlendMode,
       );
       _activeTryOnJob = job;
       notifyListeners();
@@ -851,10 +910,26 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void useStudioClothInTryOn() {
+  Future<void> useStudioClothInTryOn() async {
+    if (_logoImage != null && _customFinalClothImage == null) {
+      await applyLogoToCloth();
+    }
     final cloth = activeStudioClothForUse;
     if (cloth == null) return;
     _garmentImage = cloth;
+    if (_logoImage != null) {
+      _attachedLogoImage = _logoImage;
+      _attachedLogoX = _logoX;
+      _attachedLogoY = _logoY;
+      _attachedLogoScale = _logoScale;
+      _attachedLogoRotation = _logoRotation;
+      _attachedLogoOpacity = _logoOpacity;
+      _attachedLogoRemoveWhiteBg = _logoRemoveWhiteBg;
+      _attachedLogoBlendMode = _logoBlendMode;
+      _preserveLogo = true;
+    } else {
+      _attachedLogoImage = null;
+    }
     _category = _selectedRedesignType.tryOnCategory;
     _engine = TryOnEngine.auto;
     final logoNote = _logoImage != null ? ' with custom graphic print' : '';

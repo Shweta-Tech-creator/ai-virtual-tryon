@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/tryon_models.dart';
 import '../services/app_state.dart';
+import '../services/image_helper.dart';
 
 class GarmentDescriptionScreen extends StatefulWidget {
   const GarmentDescriptionScreen({
@@ -46,6 +47,22 @@ class _GarmentDescriptionScreenState extends State<GarmentDescriptionScreen> {
     _controller.text = prompt;
     _controller.selection = TextSelection.collapsed(offset: prompt.length);
     context.read<AppState>().setGarmentDescription(prompt);
+  }
+
+  Future<void> _pickAttachedLogo(BuildContext context) async {
+    final state = context.read<AppState>();
+    try {
+      final picked = await ImageHelper.pickFromGallery();
+      if (picked != null) {
+        state.setAttachedLogo(picked);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not select logo image: $e')),
+        );
+      }
+    }
   }
 
   @override
@@ -309,6 +326,56 @@ class _GarmentDescriptionScreenState extends State<GarmentDescriptionScreen> {
                 value: state.autoCrop,
                 onChanged: state.setAutoCrop,
               ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Keep Logo / Graphic Exact'),
+                subtitle: Text(
+                  state.attachedLogoImage != null
+                      ? 'Studio logo (${state.attachedLogoImage!.filename}) locked for pixel-exact transfer'
+                      : 'Preserves isolated chest emblems cleanly without AI text distortion',
+                ),
+                value: state.preserveLogo,
+                onChanged: state.setPreserveLogo,
+              ),
+              if (state.preserveLogo)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(
+                    children: [
+                      if (state.attachedLogoImage != null) ...[
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: Image.memory(
+                            state.attachedLogoImage!.bytes,
+                            width: 40,
+                            height: 40,
+                            fit: BoxFit.contain,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => _pickAttachedLogo(context),
+                          icon: const Icon(Icons.verified_outlined, size: 18),
+                          label: Text(
+                            state.attachedLogoImage == null
+                                ? 'Attach Crisp Logo (Optional)'
+                                : 'Replace Crisp Logo',
+                          ),
+                        ),
+                      ),
+                      if (state.attachedLogoImage != null) ...[
+                        const SizedBox(width: 8),
+                        IconButton(
+                          tooltip: 'Clear attached logo',
+                          onPressed: () => state.setAttachedLogo(null),
+                          icon: const Icon(Icons.close_rounded),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('Randomize Seed'),

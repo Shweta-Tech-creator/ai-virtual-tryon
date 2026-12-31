@@ -17,12 +17,14 @@ from garment_templates import GARMENT_TO_TRYON_CATEGORY, validate_redesign_garme
 from idm_vton_service import submit_tryon_job
 from image_storage import (
     cleanup_result_files,
+    decode_rgba_upload,
     ensure_storage_dirs,
     resolve_stored_file,
     save_pil_result,
     validate_and_store_upload,
 )
 from logo_compositor import composite_logo_on_garment, validate_logo_blend_mode
+from logo_reprojector import validate_preserve_logo_mode
 from model_loader import model_registry
 from video_generation import submit_video_from_image_job, submit_video_job
 
@@ -105,6 +107,15 @@ async def create_try_on_job(
     auto_mask: bool = Form(True),
     auto_crop: bool = Form(True),
     allow_untucked: bool = Form(True),
+    logo_image: UploadFile | None = File(None),
+    preserve_logo: str = Form("auto"),
+    logo_x_norm: float = Form(0.5),
+    logo_y_norm: float = Form(0.36),
+    logo_scale_norm: float = Form(0.28),
+    logo_rotation_deg: float = Form(0.0),
+    logo_opacity: float = Form(0.96),
+    logo_remove_white_bg: bool = Form(True),
+    logo_blend_mode: str = Form("fabric_blend"),
     user_id: str = Form("local_atelier_user"),
 ):
     try:
@@ -112,6 +123,8 @@ async def create_try_on_job(
         selected_engine = resolve_engine(valid_cat, engine)
         valid_photo_type = validate_garment_photo_type(garment_photo_type)
         resolve_segmentation_free(valid_cat, segmentation_free)
+        valid_preserve_logo = validate_preserve_logo_mode(preserve_logo)
+        valid_logo_blend = validate_logo_blend_mode(logo_blend_mode)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -120,11 +133,25 @@ async def create_try_on_job(
 
     person_raw = await person_image.read()
     garment_raw = await garment_image.read()
+    logo_raw = await logo_image.read() if logo_image is not None else b""
     try:
         person_id, person_file, pw, ph, p_sha, person_pil = validate_and_store_upload(person_raw, "person")
         garment_img_id, garment_file, gw, gh, g_sha, garment_pil = validate_and_store_upload(garment_raw, "garment")
+        logo_pil = decode_rgba_upload(logo_raw, "logo") if logo_raw else None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    logo_spec = {
+        "logo_pil": logo_pil,
+        "preserve_logo": valid_preserve_logo,
+        "x_norm": logo_x_norm,
+        "y_norm": logo_y_norm,
+        "scale_norm": logo_scale_norm,
+        "rotation_deg": logo_rotation_deg,
+        "opacity": logo_opacity,
+        "remove_white_bg": logo_remove_white_bg,
+        "blend_mode": valid_logo_blend,
+    }
 
     database.ensure_user(user_id)
     database.record_uploaded_image(
@@ -174,6 +201,7 @@ async def create_try_on_job(
             denoise_steps=denoise_steps,
             seed=seed,
             randomize_seed=randomize_seed,
+            logo_spec=logo_spec,
         )
         return job
 
@@ -213,6 +241,7 @@ async def create_try_on_job(
         auto_mask=auto_mask,
         auto_crop=auto_crop,
         allow_untucked=allow_untucked,
+        logo_spec=logo_spec,
     )
     return job
 
@@ -394,7 +423,7 @@ async def compose_logo_endpoint(
     l_bytes = await logo_image.read()
     try:
         _, _, _, _, _, garment_pil = validate_and_store_upload(g_bytes, "logo_base")
-        _, _, _, _, _, logo_pil = validate_and_store_upload(l_bytes, "logo_art")
+        logo_pil = decode_rgba_upload(l_bytes, "logo_art")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

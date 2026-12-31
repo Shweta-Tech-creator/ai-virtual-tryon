@@ -1138,6 +1138,136 @@ class BackendApiTests(unittest.TestCase):
         self.assertTrue(any(pct == 16 for pct, _ in events))
         self.assertTrue(any(pct == 95 for pct, _ in events))
 
+    def test_logo_reprojector_preserves_crisp_emblem_and_api_validation(self):
+        import cv2
+        import numpy as np
+        from PIL import ImageDraw
+
+        from logo_compositor import composite_logo_on_garment
+        from logo_reprojector import (
+            apply_tryon_logo_preservation,
+            extract_isolated_flat_emblem,
+            reproject_logo_onto_worn_garment,
+        )
+
+        # 1. Plain & multi-color striped shirts must NOT trigger false emblem extraction
+        plain_shirt = Image.new("RGB", (384, 512), (250, 250, 250))
+        ImageDraw.Draw(plain_shirt).rectangle((80, 70, 304, 460), fill=(195, 200, 205))
+        self.assertIsNone(extract_isolated_flat_emblem(plain_shirt, "upper_body"))
+
+        striped_shirt = plain_shirt.copy()
+        d_str = ImageDraw.Draw(striped_shirt)
+        for sx in range(85, 300, 26):
+            d_str.rectangle((sx, 75, sx + 12, 455), fill=(35, 65, 130))
+        self.assertIsNone(extract_isolated_flat_emblem(striped_shirt, "upper_body"))
+
+        # 2. Isolated crisp badge on flat shirt -> extracted + locked onto blurry worn output
+        logo = Image.new("RGBA", (140, 140), (0, 0, 0, 0))
+        d_l = ImageDraw.Draw(logo)
+        d_l.rectangle((10, 10, 130, 130), fill=(20, 22, 26, 255))
+        d_l.rectangle((35, 52, 105, 88), fill=(240, 165, 35, 255))
+
+        comp_flat = composite_logo_on_garment(
+            garment_pil=plain_shirt,
+            logo_pil=logo,
+            x_norm=0.62,
+            y_norm=0.40,
+            scale_norm=0.26,
+            remove_white_bg=False,
+        )
+        extracted = extract_isolated_flat_emblem(comp_flat, "upper_body")
+        self.assertIsNotNone(extracted)
+
+        # Simulate worn model chest with slightly blurred & shifted badge
+        worn = Image.new("RGB", (384, 512), (245, 245, 245))
+        ImageDraw.Draw(worn).rectangle((70, 90, 314, 480), fill=(188, 194, 200))
+        blur_badge = logo.resize((88, 88))
+        worn.paste(blur_badge, (195, 175), blur_badge)
+        worn_blurred = Image.fromarray(cv2.GaussianBlur(np.array(worn), (9, 9), 3.0))
+
+        # Include upper hair occluder overlapping top edge of chest, AND an interior "head=11" false label
+        seg = np.zeros((512, 384), dtype=np.uint8)
+        seg[90:480, 70:314] = 4  # upper_clothes
+        seg[40:185, 220:260] = 2  # real hair extending down over top-center of badge
+        seg[210:235, 230:250] = 11  # printed portrait false head label isolated inside torso
+
+        restored = reproject_logo_onto_worn_garment(
+            generated_pil=worn_blurred,
+            garment_pil=comp_flat,
+            logo_pil=logo,
+            x_norm=0.62,
+            y_norm=0.40,
+            scale_norm=0.26,
+            remove_white_bg=False,
+            blend_mode="normal",
+            category="upper_body",
+            output_seg=seg,
+            seg_schema="schp",
+        )
+        self.assertEqual(restored.size, (384, 512))
+        # Center of badge (239, 219) has crisp gold pixel restored (even with isolated interior label 11)
+        crisp_px = restored.getpixel((239, 219))
+        self.assertGreater(crisp_px[0], 210)
+        self.assertLess(crisp_px[2], 70)
+        # Real hair pixel at (239, 178) stays protected (grey shirt/hair pixel, not black/gold sticker)
+        hair_px = restored.getpixel((239, 178))
+        self.assertGreater(hair_px[2], 140)
+
+        # 3. apply_tryon_logo_preservation skips parse_fn on plain shirts & invokes it when badge is attached
+        parse_calls = []
+        noop = apply_tryon_logo_preservation(
+            generated_pil=worn_blurred,
+            garment_pil=plain_shirt,
+            category="upper_body",
+            parse_fn=lambda img: (parse_calls.append(img.size) or (seg, "schp")),
+        )
+        self.assertEqual(noop, worn_blurred)
+        self.assertEqual(len(parse_calls), 0)
+
+        prog_calls = []
+        with_logo = apply_tryon_logo_preservation(
+            generated_pil=worn_blurred,
+            garment_pil=comp_flat,
+            category="upper_body",
+            logo_spec={"logo_pil": logo, "x_norm": 0.62, "y_norm": 0.40, "scale_norm": 0.26},
+            parse_fn=lambda img: (parse_calls.append(img.size) or (seg, "schp")),
+            progress_cb=lambda: prog_calls.append("ok"),
+        )
+        self.assertEqual(len(parse_calls), 1)
+        self.assertEqual(prog_calls, ["ok"])
+        self.assertGreater(with_logo.getpixel((239, 219))[0], 200)
+
+        # 4. API endpoints preserve transparent PNG alpha & validate preserve_logo
+        client = TestClient(main.app)
+        buf_p = io.BytesIO()
+        plain_shirt.save(buf_p, format="PNG")
+        buf_logo_rgba = io.BytesIO()
+        logo.save(buf_logo_rgba, format="PNG")
+
+        bad_resp = client.post(
+            "/api/v1/try-on",
+            data={"category": "upper_body", "preserve_logo": "bogus"},
+            files={
+                "person_image": ("person.png", buf_p.getvalue(), "image/png"),
+                "garment_image": ("shirt.png", buf_p.getvalue(), "image/png"),
+                "logo_image": ("logo.png", buf_logo_rgba.getvalue(), "image/png"),
+            },
+        )
+        self.assertEqual(bad_resp.status_code, 422)
+
+        small_logo = io.BytesIO()
+        Image.new("RGBA", (8, 8), (255, 0, 0, 255)).save(small_logo, format="PNG")
+        tiny_resp = client.post(
+            "/api/v1/try-on",
+            data={"category": "upper_body", "preserve_logo": "auto"},
+            files={
+                "person_image": ("person.png", buf_p.getvalue(), "image/png"),
+                "garment_image": ("shirt.png", buf_p.getvalue(), "image/png"),
+                "logo_image": ("tiny.png", small_logo.getvalue(), "image/png"),
+            },
+        )
+        self.assertEqual(tiny_resp.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

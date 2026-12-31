@@ -14,6 +14,7 @@ from garment_processing import (
 )
 from idm_vton_service import _EXECUTOR, _abort_if_cancelled
 from image_storage import cleanup_temp_files, save_pil_result
+from logo_reprojector import apply_tryon_logo_preservation
 from model_loader import model_registry
 
 _SKIRT_OR_SHORTS_DESC_RE = re.compile(
@@ -183,6 +184,7 @@ def submit_fashn_tryon_job(
     denoise_steps: int,
     seed: int,
     randomize_seed: bool,
+    logo_spec: dict | None = None,
 ) -> None:
     _EXECUTOR.submit(
         _run_fashn_pipeline_job,
@@ -202,6 +204,7 @@ def submit_fashn_tryon_job(
         denoise_steps=denoise_steps,
         seed=seed,
         randomize_seed=randomize_seed,
+        logo_spec=logo_spec,
     )
 
 
@@ -223,6 +226,7 @@ def _run_fashn_pipeline_job(
     denoise_steps: int,
     seed: int,
     randomize_seed: bool,
+    logo_spec: dict | None = None,
 ) -> None:
     fashn_loaded_for_job = False
     try:
@@ -315,12 +319,30 @@ def _run_fashn_pipeline_job(
             )
 
             _abort_if_cancelled(job_id)
+            final_img = apply_tryon_logo_preservation(
+                generated_pil=output.images[0],
+                garment_pil=garment_pil,
+                category=valid_cat,
+                logo_spec=logo_spec,
+                parse_fn=lambda img: (
+                    pipeline.hp_model.predict(
+                        np.array(pipeline.pre_resize(img.convert("RGB"), allow_upsampling=False))
+                    ),
+                    "fashn",
+                ),
+                progress_cb=lambda: database.update_job(
+                    job_id,
+                    stage_label="Preserving crisp original logo onto worn garment...",
+                    progress_pct=95,
+                ),
+            )
+
+            _abort_if_cancelled(job_id)
             database.update_job(
                 job_id,
                 stage_label="Saving FASHN v1.5 generated image...",
                 progress_pct=96,
             )
-            final_img = output.images[0]
             result_id = uuid.uuid4().hex
             result_file = save_pil_result(final_img, "results", f"tryon_{result_id}")
 

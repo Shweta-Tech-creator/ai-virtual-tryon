@@ -143,6 +143,14 @@ class TryOnScreen extends StatelessWidget {
                       Chip(label: Text('Auto-Mask: ${state.autoMask ? "Yes" : "No"}')),
                       Chip(label: Text('Auto-Crop: ${state.autoCrop ? "Yes" : "No"}')),
                     ],
+                    if (state.preserveLogo)
+                      Chip(
+                        label: Text(
+                          state.attachedLogoImage != null
+                              ? 'Logo Lock: Exact'
+                              : 'Logo Guard: Auto',
+                        ),
+                      ),
                   ],
                 ),
                 if (state.garmentDescription.trim().isNotEmpty) ...[

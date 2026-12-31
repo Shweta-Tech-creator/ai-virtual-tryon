@@ -526,18 +526,22 @@ class _ClothStudioScreenState extends State<ClothStudioScreen> {
                       runSpacing: 10,
                       children: [
                         FilledButton.icon(
-                          onPressed: () {
-                            state.useStudioClothInTryOn();
-                            widget.onUseInTryOn();
-                          },
+                          onPressed: state.isApplyingLogo
+                              ? null
+                              : () async {
+                                  await state.useStudioClothInTryOn();
+                                  if (context.mounted) widget.onUseInTryOn();
+                                },
                           icon: const Icon(Icons.auto_awesome_rounded),
                           label: const Text('Try On a Person'),
                         ),
                         OutlinedButton.icon(
-                          onPressed: () {
-                            state.useStudioClothInTryOn();
-                            widget.onOpen3DSpin();
-                          },
+                          onPressed: state.isApplyingLogo
+                              ? null
+                              : () async {
+                                  await state.useStudioClothInTryOn();
+                                  if (context.mounted) widget.onOpen3DSpin();
+                                },
                           icon: const Icon(Icons.view_in_ar_rounded),
                           label: const Text('3D Spin & Video'),
                         ),
