@@ -89,6 +89,10 @@ def run_controlnet_redesign_pipeline(
     torch_module,
     enable_offload: bool = True,
     progress_cb=None,
+    prompt_embeds=None,
+    negative_prompt_embeds=None,
+    pooled_prompt_embeds=None,
+    negative_pooled_prompt_embeds=None,
 ) -> Image.Image:
     """Attach IP-Adapter safely across diffusers versions and run ControlNet synthesis."""
     reporter = progress_cb or emit
@@ -121,11 +125,20 @@ def run_controlnet_redesign_pipeline(
         offload_seq = str(getattr(pipe, "model_cpu_offload_seq", "") or "")
         if (not enable_offload or "image_encoder" not in offload_seq) and getattr(pipe, "image_encoder", None) is not None:
             orig_encode = pipe.encode_image
+            enc_params = list(inspect.signature(orig_encode).parameters.keys())
 
             def _safe_encode(*args, **kwargs):
                 pipe.image_encoder.to(device)
+                fixed_args = list(args)
+                exec_dev = torch_module.device(device) if hasattr(torch_module, "device") else device
+                if "device" in kwargs:
+                    kwargs["device"] = exec_dev
+                elif "device" in enc_params:
+                    idx = enc_params.index("device")
+                    if idx < len(fixed_args):
+                        fixed_args[idx] = exec_dev
                 try:
-                    return orig_encode(*args, **kwargs)
+                    return orig_encode(*fixed_args, **kwargs)
                 finally:
                     pipe.image_encoder.to("cpu")
                     if torch_module.cuda.is_available():
@@ -153,8 +166,6 @@ def run_controlnet_redesign_pipeline(
         reporter(min(92, pct), f"Tailoring {garment_type} silhouette & fabric ({step_idx + 1}/{total_steps})...")
 
     base_kwargs = {
-        "prompt": prompt,
-        "negative_prompt": negative_prompt,
         "image": init_img,
         "control_image": control_image,
         "strength": 0.72 if ip_ready else 0.62,
@@ -163,6 +174,20 @@ def run_controlnet_redesign_pipeline(
         "num_inference_steps": total_steps,
         "generator": generator,
     }
+    if (
+        prompt_embeds is not None
+        and negative_prompt_embeds is not None
+        and "prompt_embeds" in call_params
+    ):
+        base_kwargs["prompt_embeds"] = prompt_embeds
+        base_kwargs["negative_prompt_embeds"] = negative_prompt_embeds
+        if pooled_prompt_embeds is not None and "pooled_prompt_embeds" in call_params:
+            base_kwargs["pooled_prompt_embeds"] = pooled_prompt_embeds
+        if negative_pooled_prompt_embeds is not None and "negative_pooled_prompt_embeds" in call_params:
+            base_kwargs["negative_pooled_prompt_embeds"] = negative_pooled_prompt_embeds
+    else:
+        base_kwargs["prompt"] = prompt
+        base_kwargs["negative_prompt"] = negative_prompt
     if "callback_on_step_end" in call_params:
         base_kwargs["callback_on_step_end"] = _on_step
     elif "callback" in call_params:
@@ -241,6 +266,45 @@ def run_inprocess_redesign(
     unet_root = Path(sdxl_unet_dir)
     unet_sub = "unet" if (unet_root / "unet").is_dir() else ""
 
+    # Pre-encode prompts BEFORE loading SDXL UNet/ControlNet onto GPU (~1.6 GB lower peak VRAM + consistent CUDA tensors)
+    prompt_embeds = None
+    negative_prompt_embeds = None
+    pooled_prompt_embeds = None
+    negative_pooled_prompt_embeds = None
+    if hasattr(shared_pipe, "encode_prompt") and "prompt_embeds" in inspect.signature(pipeline_cls.__call__).parameters:
+        reporter(22, "Encoding garment redesign prompts on shared CLIP encoders...")
+        exec_dev = torch_module.device(device) if hasattr(torch_module, "device") else device
+        if getattr(shared_pipe, "text_encoder", None) is not None:
+            shared_pipe.text_encoder.to(exec_dev)
+        if getattr(shared_pipe, "text_encoder_2", None) is not None:
+            shared_pipe.text_encoder_2.to(exec_dev)
+        try:
+            enc_kwargs = filter_supported_kwargs(
+                shared_pipe.encode_prompt,
+                {
+                    "prompt": prompt,
+                    "prompt_2": prompt,
+                    "device": exec_dev,
+                    "num_images_per_prompt": 1,
+                    "do_classifier_free_guidance": True,
+                    "negative_prompt": negative_prompt,
+                    "negative_prompt_2": negative_prompt,
+                },
+            )
+            encoded = shared_pipe.encode_prompt(**enc_kwargs)
+            if isinstance(encoded, (tuple, list)) and len(encoded) >= 4:
+                prompt_embeds = encoded[0].to(device=exec_dev, dtype=dtype)
+                negative_prompt_embeds = encoded[1].to(device=exec_dev, dtype=dtype)
+                pooled_prompt_embeds = encoded[2].to(device=exec_dev, dtype=dtype)
+                negative_pooled_prompt_embeds = encoded[3].to(device=exec_dev, dtype=dtype)
+        finally:
+            if getattr(shared_pipe, "text_encoder", None) is not None:
+                shared_pipe.text_encoder.to("cpu")
+            if getattr(shared_pipe, "text_encoder_2", None) is not None:
+                shared_pipe.text_encoder_2.to("cpu")
+            if torch_module.cuda.is_available():
+                torch_module.cuda.empty_cache()
+
     reporter(28, "Loading SDXL UNet & ControlNet Canny (reusing IDM-VTON encoders)...")
     unet = None
     controlnet = None
@@ -290,15 +354,19 @@ def run_inprocess_redesign(
             image_encoder=shared_pipe.image_encoder,
         )
 
-        # Keep shared CLIP text encoders on CPU except during prompt encoding to preserve VRAM headroom
+        # Fallback wrapper: coerce encode_prompt device to exec_dev if pre-encoding wasn't supported
         if hasattr(redesign_pipe, "encode_prompt") and device == "cuda":
             orig_encode_prompt = redesign_pipe.encode_prompt
+            enc_p_sig = inspect.signature(orig_encode_prompt).parameters
 
             def _safe_encode_prompt(*args, **kwargs):
+                exec_dev = torch_module.device(device) if hasattr(torch_module, "device") else device
                 if getattr(redesign_pipe, "text_encoder", None) is not None:
-                    redesign_pipe.text_encoder.to(device)
+                    redesign_pipe.text_encoder.to(exec_dev)
                 if getattr(redesign_pipe, "text_encoder_2", None) is not None:
-                    redesign_pipe.text_encoder_2.to(device)
+                    redesign_pipe.text_encoder_2.to(exec_dev)
+                if "device" in enc_p_sig:
+                    kwargs["device"] = exec_dev
                 try:
                     return orig_encode_prompt(*args, **kwargs)
                 finally:
@@ -328,6 +396,10 @@ def run_inprocess_redesign(
             torch_module=torch_module,
             enable_offload=False,
             progress_cb=reporter,
+            prompt_embeds=prompt_embeds,
+            negative_prompt_embeds=negative_prompt_embeds,
+            pooled_prompt_embeds=pooled_prompt_embeds,
+            negative_pooled_prompt_embeds=negative_pooled_prompt_embeds,
         )
         reporter(95, "Polishing studio backdrop & saving redesigned garment...")
         return enforce_studio_background(result, blueprint)

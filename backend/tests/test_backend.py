@@ -1138,6 +1138,77 @@ class BackendApiTests(unittest.TestCase):
         self.assertTrue(any(pct == 16 for pct, _ in events))
         self.assertTrue(any(pct == 95 for pct, _ in events))
 
+        # Also verify shared_pipe pre-encoding offloads CLIP before loading UNet/ControlNet onto GPU
+        class _FakeTensor:
+            def __init__(self, tag: str, device: str = "cuda"):
+                self.tag = tag
+                self.device = device
+
+            def to(self, device=None, dtype=None):
+                return _FakeTensor(self.tag, str(device))
+
+        pre_encode_log = []
+        unet_load_devices = []
+
+        class _CheckOffloadUNet:
+            @classmethod
+            def from_pretrained(cls, *args, **kwargs):
+                unet_load_devices.append((te1.device, te2.device))
+                return _TrackDevice("sdxl_unet")
+
+        class _FakePreEncodePipe:
+            model_cpu_offload_seq = "text_encoder->text_encoder_2->unet->vae"
+
+            def __init__(self, **kwargs):
+                pass
+
+            def __call__(
+                self,
+                prompt_embeds=None,
+                negative_prompt_embeds=None,
+                pooled_prompt_embeds=None,
+                negative_pooled_prompt_embeds=None,
+                **kwargs,
+            ):
+                assert prompt_embeds is not None
+                assert negative_prompt_embeds is not None
+                assert pooled_prompt_embeds is not None
+                assert negative_pooled_prompt_embeds is not None
+                pre_encode_log.append((prompt_embeds.device, te1.device, te2.device))
+                return SimpleNamespace(images=[Image.new("RGB", (768, 1024), (80, 90, 100))])
+
+        def _shared_encode(prompt, prompt_2=None, device=None, **kwargs):
+            pre_encode_log.append(("encode", str(device), te1.device, te2.device))
+            return (
+                _FakeTensor("pe", str(device)),
+                _FakeTensor("npe", str(device)),
+                _FakeTensor("ppe", str(device)),
+                _FakeTensor("nppe", str(device)),
+            )
+
+        shared_pipe.encode_prompt = _shared_encode
+        with patch.dict(sys.modules, extra_modules):
+            out_pre = run_inprocess_redesign(
+                shared_pipe=shared_pipe,
+                sdxl_unet_dir=self._tmp.name,
+                controlnet_dir=self._tmp.name,
+                ip_adapter_dir=self._tmp.name,
+                source_pil=Image.new("RGB", (256, 256), (30, 60, 120)),
+                garment_type="dress",
+                style_note="",
+                steps=20,
+                seed=7,
+                pipeline_cls=_FakePreEncodePipe,
+                unet_cls=_CheckOffloadUNet,
+                controlnet_cls=_FakeControlNet,
+                scheduler_cls=_FakeScheduler,
+                torch_module=fake_torch_ok,
+            )
+        self.assertEqual(out_pre.size, (768, 1024))
+        self.assertEqual(unet_load_devices, [("cpu", "cpu")])
+        self.assertEqual(pre_encode_log[0], ("encode", "cuda", "cuda", "cuda"))
+        self.assertEqual(pre_encode_log[1], ("cuda", "cpu", "cpu"))
+
     def test_logo_reprojector_preserves_crisp_emblem_and_api_validation(self):
         import cv2
         import numpy as np

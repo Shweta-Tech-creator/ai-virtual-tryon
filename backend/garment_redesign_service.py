@@ -98,10 +98,15 @@ def _run_redesign_job(
                 except InterruptedError:
                     raise
                 except Exception as fast_exc:
-                    if "out of memory" in str(fast_exc).lower():
+                    err_low = str(fast_exc).lower()
+                    if (
+                        "out of memory" in err_low
+                        or "same device" in err_low
+                        or "cuda" in err_low
+                    ):
                         database.update_job(
                             job_id,
-                            stage_label="VRAM tight — freeing cache and switching to isolated worker...",
+                            stage_label="Switching Cloth Redesign to isolated GPU worker...",
                             progress_pct=10,
                         )
                         model_registry.release_gpu_for_video_worker()
