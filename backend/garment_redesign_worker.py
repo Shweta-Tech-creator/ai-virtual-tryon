@@ -73,6 +73,19 @@ def build_controlnet_img2img_pipeline(
     return pipe
 
 
+def _coerce_device_call(fn, args: tuple, kwargs: dict, exec_dev):
+    """Force `device` to `exec_dev` whether passed positionally or by keyword (avoids duplicate kwargs)."""
+    params = list(inspect.signature(fn).parameters.keys())
+    fixed = list(args)
+    if "device" in params:
+        idx = params.index("device")
+        if idx < len(fixed):
+            fixed[idx] = exec_dev
+        else:
+            kwargs["device"] = exec_dev
+    return fixed, kwargs
+
+
 def run_controlnet_redesign_pipeline(
     pipe,
     *,
@@ -125,20 +138,13 @@ def run_controlnet_redesign_pipeline(
         offload_seq = str(getattr(pipe, "model_cpu_offload_seq", "") or "")
         if (not enable_offload or "image_encoder" not in offload_seq) and getattr(pipe, "image_encoder", None) is not None:
             orig_encode = pipe.encode_image
-            enc_params = list(inspect.signature(orig_encode).parameters.keys())
+            exec_dev = torch_module.device(device) if hasattr(torch_module, "device") else device
 
             def _safe_encode(*args, **kwargs):
                 pipe.image_encoder.to(device)
-                fixed_args = list(args)
-                exec_dev = torch_module.device(device) if hasattr(torch_module, "device") else device
-                if "device" in kwargs:
-                    kwargs["device"] = exec_dev
-                elif "device" in enc_params:
-                    idx = enc_params.index("device")
-                    if idx < len(fixed_args):
-                        fixed_args[idx] = exec_dev
+                fixed_args, fixed_kwargs = _coerce_device_call(orig_encode, args, dict(kwargs), exec_dev)
                 try:
-                    return orig_encode(*fixed_args, **kwargs)
+                    return orig_encode(*fixed_args, **fixed_kwargs)
                 finally:
                     pipe.image_encoder.to("cpu")
                     if torch_module.cuda.is_available():
@@ -340,8 +346,22 @@ def run_inprocess_redesign(
         ).to(device)
         shared_pipe.vae.to(device)
 
+        exec_dev = torch_module.device(device) if hasattr(torch_module, "device") else device
+        pipe_cls_eff = pipeline_cls
+        if device == "cuda" and isinstance(pipeline_cls, type):
+            class _PinnedExecPipeline(pipeline_cls):
+                @property
+                def _execution_device(self):
+                    return exec_dev
+
+                @property
+                def device(self):
+                    return exec_dev
+
+            pipe_cls_eff = _PinnedExecPipeline
+
         redesign_pipe = build_controlnet_img2img_pipeline(
-            pipeline_cls,
+            pipe_cls_eff,
             vae=shared_pipe.vae,
             text_encoder=shared_pipe.text_encoder,
             text_encoder_2=shared_pipe.text_encoder_2,
@@ -354,21 +374,18 @@ def run_inprocess_redesign(
             image_encoder=shared_pipe.image_encoder,
         )
 
-        # Fallback wrapper: coerce encode_prompt device to exec_dev if pre-encoding wasn't supported
+        # Fallback wrapper: coerce positional or keyword `device` safely if encode_prompt runs inside __call__
         if hasattr(redesign_pipe, "encode_prompt") and device == "cuda":
             orig_encode_prompt = redesign_pipe.encode_prompt
-            enc_p_sig = inspect.signature(orig_encode_prompt).parameters
 
             def _safe_encode_prompt(*args, **kwargs):
-                exec_dev = torch_module.device(device) if hasattr(torch_module, "device") else device
                 if getattr(redesign_pipe, "text_encoder", None) is not None:
                     redesign_pipe.text_encoder.to(exec_dev)
                 if getattr(redesign_pipe, "text_encoder_2", None) is not None:
                     redesign_pipe.text_encoder_2.to(exec_dev)
-                if "device" in enc_p_sig:
-                    kwargs["device"] = exec_dev
+                fixed_args, fixed_kwargs = _coerce_device_call(orig_encode_prompt, args, dict(kwargs), exec_dev)
                 try:
-                    return orig_encode_prompt(*args, **kwargs)
+                    return orig_encode_prompt(*fixed_args, **fixed_kwargs)
                 finally:
                     if getattr(redesign_pipe, "text_encoder", None) is not None:
                         redesign_pipe.text_encoder.to("cpu")

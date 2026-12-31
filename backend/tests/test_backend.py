@@ -1209,6 +1209,64 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(pre_encode_log[0], ("encode", "cuda", "cuda", "cuda"))
         self.assertEqual(pre_encode_log[1], ("cuda", "cpu", "cpu"))
 
+        # Verify diffusers-style positional encode_prompt(prompt, prompt_2, device, ...) & _execution_device pinning
+        pos_pipe_log = []
+
+        class _DiffusersPositionalPipe:
+            def __init__(self, **kwargs):
+                self.text_encoder = kwargs.get("text_encoder")
+                self.text_encoder_2 = kwargs.get("text_encoder_2")
+
+            @property
+            def device(self):
+                return self.text_encoder.device
+
+            @property
+            def _execution_device(self):
+                return self.device
+
+            def encode_prompt(self, prompt, prompt_2=None, device=None, num_images_per_prompt=1, **kwargs):
+                pos_pipe_log.append(("enc", str(device), self.text_encoder.device))
+                return "ok"
+
+            def __call__(self, prompt, negative_prompt=None, **kwargs):
+                pos_pipe_log.append(("exec", str(self._execution_device)))
+                # Pass device positionally just like diffusers 0.25.1 ControlNet.__call__!
+                self.encode_prompt(prompt, prompt, self._execution_device)
+                return SimpleNamespace(images=[Image.new("RGB", (768, 1024), (80, 90, 100))])
+
+        shared_no_pre = SimpleNamespace(
+            scheduler=SimpleNamespace(config={"num_train_timesteps": 1000}),
+            vae=vae,
+            text_encoder=te1,
+            text_encoder_2=te2,
+            tokenizer="tok1",
+            tokenizer_2="tok2",
+            image_encoder=ie,
+            feature_extractor="fe",
+        )
+        with patch.dict(sys.modules, extra_modules):
+            out_pos = run_inprocess_redesign(
+                shared_pipe=shared_no_pre,
+                sdxl_unet_dir=self._tmp.name,
+                controlnet_dir=self._tmp.name,
+                ip_adapter_dir=self._tmp.name,
+                source_pil=Image.new("RGB", (256, 256), (30, 60, 120)),
+                garment_type="dress",
+                style_note="",
+                steps=20,
+                seed=7,
+                pipeline_cls=_DiffusersPositionalPipe,
+                unet_cls=_FakeUNet,
+                controlnet_cls=_FakeControlNet,
+                scheduler_cls=_FakeScheduler,
+                torch_module=fake_torch_ok,
+            )
+        self.assertEqual(out_pos.size, (768, 1024))
+        self.assertEqual(pos_pipe_log, [("exec", "cuda"), ("enc", "cuda", "cuda")])
+        self.assertEqual(te1.device, "cpu")
+        self.assertEqual(te2.device, "cpu")
+
     def test_logo_reprojector_preserves_crisp_emblem_and_api_validation(self):
         import cv2
         import numpy as np

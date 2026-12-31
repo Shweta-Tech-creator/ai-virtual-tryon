@@ -98,20 +98,16 @@ def _run_redesign_job(
                 except InterruptedError:
                     raise
                 except Exception as fast_exc:
-                    err_low = str(fast_exc).lower()
-                    if (
-                        "out of memory" in err_low
-                        or "same device" in err_low
-                        or "cuda" in err_low
-                    ):
-                        database.update_job(
-                            job_id,
-                            stage_label="Switching Cloth Redesign to isolated GPU worker...",
-                            progress_pct=10,
-                        )
-                        model_registry.release_gpu_for_video_worker()
-                    else:
-                        raise
+                    print(
+                        f"WARN: In-process Cloth Redesign fallback ({fast_exc}); switching to isolated GPU worker.",
+                        flush=True,
+                    )
+                    database.update_job(
+                        job_id,
+                        stage_label="Switching Cloth Redesign to isolated GPU worker...",
+                        progress_pct=10,
+                    )
+                    model_registry.release_gpu_for_video_worker()
 
             if out_img is None:
                 tmp_dir.mkdir(parents=True, exist_ok=True)
