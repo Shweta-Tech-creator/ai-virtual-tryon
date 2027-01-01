@@ -54,6 +54,75 @@ def _remove_outer_white_background(logo_rgba: Image.Image) -> Image.Image:
     return Image.fromarray(arr, mode="RGBA")
 
 
+def _strip_detached_footer_banner(logo_rgba: Image.Image) -> Image.Image:
+    """
+    Strip detached stock-site attribution/watermark footer bars along the bottom edge
+    (wide, thin solid horizontal strips separated below the artwork by a clean empty gap)
+    so placing stock graphic PNGs on dresses doesn't add a black bar across the waist.
+    """
+    arr = np.array(logo_rgba.convert("RGBA"), dtype=np.uint8)
+    h, w = arr.shape[:2]
+    if h < 48 or w < 48:
+        return logo_rgba
+
+    opaque = arr[:, :, 3] > 20
+    row_has_fg = opaque.sum(axis=1) > max(1, int(0.015 * w))
+    if not np.any(row_has_fg):
+        return logo_rgba
+
+    min_gap_h = max(5, int(round(0.06 * h)))
+    min_top_y = int(round(0.18 * h))
+
+    # Find contiguous empty horizontal bands separating upper artwork from bottom footer strip
+    gap_start = None
+    candidate_cut = None
+    for y in range(h):
+        if not row_has_fg[y]:
+            if gap_start is None:
+                gap_start = y
+        else:
+            if gap_start is not None:
+                gap_end = y
+                if gap_start >= min_top_y and (gap_end - gap_start) >= min_gap_h and gap_end >= int(round(0.55 * h)):
+                    candidate_cut = (gap_start, gap_end)
+                gap_start = None
+
+    if candidate_cut is None:
+        return logo_rgba
+
+    y_gap0, y_gap1 = candidate_cut
+    bottom_opaque = opaque[y_gap1:, :]
+    bottom_area = int(np.sum(bottom_opaque))
+    upper_opaque = opaque[:y_gap0, :]
+    upper_area = int(np.sum(upper_opaque))
+    if bottom_area <= 0 or upper_area <= 0:
+        return logo_rgba
+
+    bys, bxs = np.where(bottom_opaque)
+    bh = int(bys.max() - bys.min() + 1)
+    bw = int(bxs.max() - bxs.min() + 1)
+    uys, _ = np.where(upper_opaque)
+    uh = int(uys.max() - uys.min() + 1) if uys.size else 0
+
+    solidity = bottom_area / max(1, bh * bw)
+    aspect = bw / max(1.0, float(bh))
+    is_thin_footer = (
+        (y_gap1 + int(bys.min())) >= int(round(0.76 * h))
+        and bh <= max(32, int(round(0.14 * h)))
+        and bw >= int(round(0.70 * w))
+        and aspect >= 6.0
+        and solidity >= 0.68
+        and uh >= bh * 3
+        and upper_area >= int(bottom_area * 1.2)
+    )
+    if not is_thin_footer:
+        return logo_rgba
+
+    cropped = Image.fromarray(arr[:y_gap0, :, :], mode="RGBA")
+    box = cropped.getchannel("A").getbbox()
+    return cropped.crop(box) if box is not None else cropped
+
+
 def composite_logo_on_garment(
     *,
     garment_pil: Image.Image,
@@ -79,6 +148,8 @@ def composite_logo_on_garment(
     alpha_box = logo.getchannel("A").getbbox()
     if alpha_box is not None:
         logo = logo.crop(alpha_box)
+    if remove_white_bg:
+        logo = _strip_detached_footer_banner(logo)
 
     clamped_scale = max(0.05, min(0.92, float(scale_norm)))
     target_w = max(8, int(round(bw * clamped_scale)))

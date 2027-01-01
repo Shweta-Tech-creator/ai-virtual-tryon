@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from logo_compositor import _remove_outer_white_background, validate_logo_blend_mode
+from logo_compositor import _remove_outer_white_background, _strip_detached_footer_banner, validate_logo_blend_mode
 
 VALID_PRESERVE_LOGO_MODES = ("auto", "true", "false")
 
@@ -48,6 +48,8 @@ def prepare_crisp_logo_rgba(logo_pil: Image.Image, remove_white_bg: bool = True)
     alpha_box = logo.getchannel("A").getbbox()
     if alpha_box is not None:
         logo = logo.crop(alpha_box)
+    if remove_white_bg:
+        logo = _strip_detached_footer_banner(logo)
     return logo
 
 
@@ -855,13 +857,13 @@ def reproject_logo_onto_worn_garment(
     ry0 = max(0, by0 - pad)
     rx1 = min(W, bx1 + pad)
     ry1 = min(H, by1 + pad)
-    if match_score >= 0.34 and (rx1 - rx0) >= 8 and (ry1 - ry0) >= 8:
+    if match_score >= 0.30 and (rx1 - rx0) >= 8 and (ry1 - ry0) >= 8:
         sub_solid = solid_mask[ry0:ry1, rx0:rx1].astype(np.uint8)
         sub_cloth = cloth_mask[ry0:ry1, rx0:rx1]
-        dilated = cv2.dilate(sub_solid, np.ones((19, 19), np.uint8), iterations=1) > 0
+        dilated = cv2.dilate(sub_solid, np.ones((23, 23), np.uint8), iterations=1) > 0
         halo_ring = dilated & (alpha_raw[ry0:ry1, rx0:rx1] < 0.45) & sub_cloth
 
-        outer_clean = (cv2.dilate(dilated.astype(np.uint8), np.ones((21, 21), np.uint8)) > 0) & (~dilated) & sub_cloth
+        outer_clean = (cv2.dilate(dilated.astype(np.uint8), np.ones((23, 23), np.uint8)) > 0) & (~dilated) & sub_cloth
         if np.any(halo_ring) and np.sum(outer_clean) >= 20:
             clean_med = np.median(gen_rgb[ry0:ry1, rx0:rx1][outer_clean].astype(np.float32), axis=0)
             dist = np.linalg.norm(gen_rgb[ry0:ry1, rx0:rx1].astype(np.float32) - clean_med, axis=2)

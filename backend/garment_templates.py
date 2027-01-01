@@ -333,7 +333,12 @@ def prepare_fabric_redesign_inputs(
     reps_x = (w + tile.shape[1] - 1) // tile.shape[1]
     tiled = np.tile(tile, (reps_y, reps_x, 1))[:h, :w].astype(np.float32)
 
-    shaded = np.clip(tiled * blueprint.shading_map[:, :, None], 0, 255)
+    shading = blueprint.shading_map
+    if color_desc in ("light heather grey", "medium slate grey", "crisp off-white") or color_desc.startswith("pastel "):
+        # Avoid over-brightening light/grey fabrics so they retain distinct tone & texture against studio white
+        shading = np.clip(shading * 0.92, 0.70, 0.96).astype(np.float32)
+
+    shaded = np.clip(tiled * shading[:, :, None], 0, 255)
     mask_alpha = cv2.GaussianBlur(np.array(blueprint.mask, dtype=np.float32) / 255.0, (9, 9), 0)[:, :, None]
     studio_bg = np.full((h, w, 3), 247.0, dtype=np.float32)
     composed = shaded * mask_alpha + studio_bg * (1.0 - mask_alpha)

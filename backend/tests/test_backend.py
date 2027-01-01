@@ -460,6 +460,20 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(int(ca_out[720, 288, 0]), 215)
         self.assertEqual(int(ca_out[795, 288, 0]), 215)
 
+        # Even if FashnHumanParser mislabels exposed bare belly between crop-top and shorts as 0 (background),
+        # the midriff waist column must still bridge cleanly into 127 gray so no bare belly gap splits the dress!
+        seg_belly_bg = seg_outdoor.copy()
+        seg_belly_bg[260:290, 260:316] = 0
+        ca_belly = create_clothing_agnostic_image(
+            img_np=img_outdoor.copy(),
+            seg_pred=seg_belly_bg,
+            labels_to_segment_indices=[3, 4, 5, 6, 7, 10],
+            body_coverage="full",
+            disable_masking=False,
+        )
+        self.assertEqual(int(ca_belly[275, 288, 0]), 127)
+        self.assertEqual(int(ca_belly[275, 262, 0]), 127)
+
         # DWPose normalized candidate dict converts cleanly to OpenPose (384, 512) pixels
         dwpose = {
             "bodies": {
@@ -969,7 +983,7 @@ class BackendApiTests(unittest.TestCase):
             torch_module=fake_torch,
         )
         self.assertEqual(out.size, (64, 64))
-        self.assertEqual(pipe.called_kwargs["strength"], 0.56)
+        self.assertEqual(pipe.called_kwargs["strength"], 0.52)
         self.assertIsNotNone(pipe.called_kwargs["callback"])
 
         # Also simulate newer/IP-Adapter pipeline where load_ip_adapter raises or succeeds with fallback
@@ -1502,6 +1516,16 @@ class BackendApiTests(unittest.TestCase):
         self.assertGreater(est_d["cy"], 158.0)
         self.assertLess(est_d["cy"], 195.0)
         self.assertAlmostEqual(est_d["cx"], 192.0, delta=6.0)
+
+        # 6. Detached black stock footer strip separated below main emblem is stripped cleanly
+        from logo_compositor import _strip_detached_footer_banner
+
+        flower_with_footer = np.full((240, 200, 4), (0, 0, 0, 0), dtype=np.uint8)
+        flower_with_footer[10:120, 55:145] = [225, 30, 40, 255]  # flower emblem at top
+        flower_with_footer[222:236, 4:196] = [12, 12, 14, 255]   # black watermark footer bar at bottom
+        cleaned_flower = _strip_detached_footer_banner(Image.fromarray(flower_with_footer, mode="RGBA"))
+        self.assertLess(cleaned_flower.height, 130)
+        self.assertEqual(cleaned_flower.width, 90)
 
 
 if __name__ == "__main__":

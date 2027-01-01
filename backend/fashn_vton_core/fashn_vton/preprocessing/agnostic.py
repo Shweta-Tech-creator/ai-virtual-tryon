@@ -203,14 +203,52 @@ def _build_full_dress_agnostic_mask(
 
     torso_h_pad = max(11, int(round(31 * height_scale)) | 1)
     edge_pad = max(3, int(round(9 * height_scale)) | 1)
-    torso_dilated = dilate_mask(torso_closed, kernel=(edge_pad, torso_h_pad))
-    arms_dilated = dilate_mask(arms_mask, kernel=(edge_pad, edge_pad))
-    upper_and_core = torso_dilated | arms_dilated | dilate_mask(mask, kernel=(edge_pad, edge_pad))
 
+    upper_cloth_mask = np.isin(seg_pred, [labels_ids_dict["top"], labels_ids_dict["dress"]])
     lower_cloth_mask = np.isin(
         seg_pred,
         [labels_ids_dict["skirt"], labels_ids_dict["pants"], labels_ids_dict["belt"]],
     )
+    upper_rows = np.where(upper_cloth_mask.sum(axis=1) >= 6)[0]
+    lower_rows = np.where(lower_cloth_mask.sum(axis=1) >= 6)[0]
+
+    # Bridge any exposed midriff / belly gap even if FashnHumanParser labeled bare stomach as background (0)
+    if len(upper_rows) and len(lower_rows):
+        y_gap_top = int(upper_rows[-1])
+        y_gap_bot = int(lower_rows[0])
+        gap_h = y_gap_bot - y_gap_top
+        if -4 <= gap_h <= max(40, int(round(0.22 * h))):
+            u_band = upper_rows[upper_rows >= max(0, y_gap_top - max(8, int(round(14 * height_scale))))]
+            l_band = lower_rows[lower_rows <= min(h - 1, y_gap_bot + max(8, int(round(14 * height_scale))))]
+            u_lefts, u_rights = [], []
+            for ry in u_band:
+                cols = np.where(upper_cloth_mask[ry])[0]
+                if cols.size >= 4:
+                    u_lefts.append(float(cols[0]))
+                    u_rights.append(float(cols[-1]))
+            l_lefts, l_rights = [], []
+            for ry in l_band:
+                cols = np.where(lower_cloth_mask[ry])[0]
+                if cols.size >= 4:
+                    l_lefts.append(float(cols[0]))
+                    l_rights.append(float(cols[-1]))
+            if u_lefts and l_lefts:
+                x_ul, x_ur = float(np.median(u_lefts)), float(np.median(u_rights))
+                x_ll, x_lr = float(np.median(l_lefts)), float(np.median(l_rights))
+                r_start = max(0, y_gap_top - max(3, int(round(6 * height_scale))))
+                r_end = min(h - 1, y_gap_bot + max(3, int(round(6 * height_scale))))
+                span = max(1, r_end - r_start)
+                for ry in range(r_start, r_end + 1):
+                    t = (ry - r_start) / float(span)
+                    lx = max(0, int(math.floor((1.0 - t) * x_ul + t * x_ll)))
+                    rx = min(w - 1, int(math.ceil((1.0 - t) * x_ur + t * x_lr)))
+                    if rx >= lx:
+                        torso_closed[ry, lx : rx + 1] = True
+
+    torso_dilated = dilate_mask(torso_closed, kernel=(edge_pad, torso_h_pad))
+    arms_dilated = dilate_mask(arms_mask, kernel=(edge_pad, edge_pad))
+    upper_and_core = torso_dilated | arms_dilated | dilate_mask(mask, kernel=(edge_pad, edge_pad))
+
     lower_region = np.isin(
         seg_pred,
         [
