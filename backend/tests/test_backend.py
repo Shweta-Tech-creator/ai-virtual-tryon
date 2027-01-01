@@ -453,9 +453,9 @@ class BackendApiTests(unittest.TestCase):
         self.assertEqual(int(ca_out[275, 250, 0]), 127)
         self.assertEqual(int(ca_out[330, 288, 0]), 127)
         self.assertEqual(int(ca_out[480, 288, 0]), 127)
-        # Knee-height lower skirt fans into an A-line bell wider than slim thighs (x=228..348)
-        self.assertEqual(int(ca_out[560, 228, 0]), 127)
-        self.assertEqual(int(ca_out[560, 348, 0]), 127)
+        # Knee-height lower skirt fans into a generous A-line bell wider than slim thighs (x=208..368)
+        self.assertEqual(int(ca_out[560, 208, 0]), 127)
+        self.assertEqual(int(ca_out[560, 368, 0]), 127)
         # Patio gap between separated ankles below knees (~y=720) & shoes remain untouched
         self.assertEqual(int(ca_out[720, 288, 0]), 215)
         self.assertEqual(int(ca_out[795, 288, 0]), 215)

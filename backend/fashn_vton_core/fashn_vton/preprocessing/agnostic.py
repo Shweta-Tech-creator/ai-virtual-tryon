@@ -246,7 +246,8 @@ def _build_full_dress_agnostic_mask(
                         torso_closed[ry, lx : rx + 1] = True
 
     torso_dilated = dilate_mask(torso_closed, kernel=(edge_pad, torso_h_pad))
-    arms_dilated = dilate_mask(arms_mask, kernel=(edge_pad, edge_pad))
+    arm_pad = max(5, int(round(17 * height_scale)) | 1)
+    arms_dilated = dilate_mask(arms_mask, kernel=(edge_pad, arm_pad))
     upper_and_core = torso_dilated | arms_dilated | dilate_mask(mask, kernel=(edge_pad, edge_pad))
 
     lower_region = np.isin(
@@ -315,10 +316,11 @@ def _build_full_dress_agnostic_mask(
                 row_hw = hip_half_w
 
             t = (ry - y_start) / float(span_h)
-            flare_out = min((14.0 + 20.0 * t) * height_scale, max(14.0 * height_scale, 0.88 * hip_half_w))
+            flare_out = (16.0 + 44.0 * t) * height_scale
+            flare_cap = 32.0 * height_scale if hip_half_w > 56.0 * height_scale else 58.0 * height_scale
             target_hw = max(
                 row_hw + 5.0 * height_scale,
-                min(hip_half_w + flare_out, row_hw + 36.0 * height_scale),
+                min(hip_half_w + flare_out, row_hw + flare_cap),
             )
             lx = max(0, int(math.floor(row_cx - target_hw)))
             rx = min(w - 1, int(math.ceil(row_cx + target_hw)))

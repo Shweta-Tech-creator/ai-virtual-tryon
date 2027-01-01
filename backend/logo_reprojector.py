@@ -860,16 +860,34 @@ def reproject_logo_onto_worn_garment(
     if match_score >= 0.30 and (rx1 - rx0) >= 8 and (ry1 - ry0) >= 8:
         sub_solid = solid_mask[ry0:ry1, rx0:rx1].astype(np.uint8)
         sub_cloth = cloth_mask[ry0:ry1, rx0:rx1]
-        dilated = cv2.dilate(sub_solid, np.ones((23, 23), np.uint8), iterations=1) > 0
+        dilated = cv2.dilate(sub_solid, np.ones((11, 11), np.uint8), iterations=1) > 0
         halo_ring = dilated & (alpha_raw[ry0:ry1, rx0:rx1] < 0.45) & sub_cloth
 
-        outer_clean = (cv2.dilate(dilated.astype(np.uint8), np.ones((23, 23), np.uint8)) > 0) & (~dilated) & sub_cloth
+        outer_clean = (cv2.dilate(dilated.astype(np.uint8), np.ones((17, 17), np.uint8)) > 0) & (~dilated) & sub_cloth
         if np.any(halo_ring) and np.sum(outer_clean) >= 20:
-            clean_med = np.median(gen_rgb[ry0:ry1, rx0:rx1][outer_clean].astype(np.float32), axis=0)
-            dist = np.linalg.norm(gen_rgb[ry0:ry1, rx0:rx1].astype(np.float32) - clean_med, axis=2)
-            heal_mask = cv2.dilate((halo_ring & (dist > 15.0)).astype(np.uint8), np.ones((3, 3), np.uint8)) * 255
+            sub_patch = gen_rgb[ry0:ry1, rx0:rx1]
+            clean_med = np.median(sub_patch[outer_clean].astype(np.float32), axis=0)
+            dist = np.linalg.norm(sub_patch.astype(np.float32) - clean_med, axis=2)
+
+            # Use LAB chromatic distance for colorful prints so knit/crochet shadows around the logo are NOT blurred out
+            logo_fg_px = logo_arr[logo_arr[:, :, 3] > 100][:, :3]
+            logo_has_color = False
+            if logo_fg_px.shape[0] > 10:
+                logo_lab = cv2.cvtColor(logo_fg_px.reshape(-1, 1, 3), cv2.COLOR_RGB2LAB).astype(np.float32).reshape(-1, 3)
+                chroma_mag = np.hypot(logo_lab[:, 1] - 128.0, logo_lab[:, 2] - 128.0)
+                logo_has_color = float(np.percentile(chroma_mag, 85)) > 18.0
+
+            if logo_has_color:
+                patch_lab = cv2.cvtColor(sub_patch, cv2.COLOR_RGB2LAB).astype(np.float32)
+                clean_lab = np.median(patch_lab[outer_clean], axis=0)
+                chroma_diff = np.hypot(patch_lab[:, :, 1] - clean_lab[1], patch_lab[:, :, 2] - clean_lab[2])
+                stray_print = (chroma_diff > 18.0) | (dist > 46.0)
+            else:
+                stray_print = dist > 34.0
+
+            heal_mask = cv2.dilate((halo_ring & stray_print).astype(np.uint8), np.ones((3, 3), np.uint8)) * 255
             if np.any(heal_mask):
-                sub_bgr = cv2.cvtColor(gen_rgb[ry0:ry1, rx0:rx1], cv2.COLOR_RGB2BGR)
+                sub_bgr = cv2.cvtColor(sub_patch, cv2.COLOR_RGB2BGR)
                 healed = cv2.inpaint(sub_bgr, heal_mask, inpaintRadius=3, flags=cv2.INPAINT_TELEA)
                 canvas_f[ry0:ry1, rx0:rx1] = cv2.cvtColor(healed, cv2.COLOR_BGR2RGB).astype(np.float32)
 
