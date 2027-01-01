@@ -195,24 +195,24 @@ def build_garment_blueprint(garment_type: str, width: int = 768, height: int = 1
         _draw_seam(edges, [(cx + 206, 672), (cx + 42, 680)], thickness=2)
 
     elif gtype == "dress":
-        # Fitted-waist A-line knee-length one-piece dress with cap sleeves & soft draped pleats
+        # Continuous fitted-waist A-line knee-length one-piece dress (soft curves, no horizontal waist cut line)
         outer = [
-            (cx - 82, 148), (cx - 168, 178), (cx - 210, 265), (cx - 146, 304),
-            (cx - 104, 286), (cx - 102, 422), (cx - 236, 875), (cx, 892),
-            (cx + 236, 875), (cx + 102, 422), (cx + 104, 286), (cx + 146, 304),
-            (cx + 210, 265), (cx + 168, 178), (cx + 82, 148),
-            (cx + 58, 196), (cx, 224), (cx - 58, 196),
+            (cx - 82, 148), (cx - 142, 166), (cx - 182, 200), (cx - 206, 260),
+            (cx - 148, 302), (cx - 104, 286), (cx - 102, 418), (cx - 172, 650),
+            (cx - 232, 872), (cx - 110, 886), (cx, 890), (cx + 110, 886),
+            (cx + 232, 872), (cx + 172, 650), (cx + 102, 418), (cx + 104, 286),
+            (cx + 148, 302), (cx + 206, 260), (cx + 182, 200), (cx + 142, 166),
+            (cx + 82, 148), (cx + 54, 194), (cx, 222), (cx - 54, 194),
         ]
         cv2.fillPoly(mask, [_poly(outer)], 255)
         _draw_seam(edges, outer, thickness=2, closed=True)
-        # Gentle vertical princess seams & soft skirt folds (avoid hard horizontal waist bar cut)
-        _draw_seam(edges, [(cx - 56, 200), (cx - 64, 420), (cx - 140, 872)], thickness=1)
-        _draw_seam(edges, [(cx + 56, 200), (cx + 64, 420), (cx + 140, 872)], thickness=1)
-        _draw_seam(edges, [(cx - 94, 422), (cx, 430), (cx + 94, 422)], thickness=1)
-        for px0, px1 in ((-22, -55), (22, 55)):
-            _draw_seam(edges, [(cx + px0, 442), (cx + px1, 874)], thickness=1)
-            cv2.line(shadow_acc, (cx + px0, 442), (cx + px1, 874), 0.07, 6)
-        cv2.ellipse(shadow_acc, (cx, 178), (64, 42), 0, 0, 180, 0.14, -1)
+        # Continuous princess seams & subtle vertical drape folds (zero horizontal belt bar)
+        _draw_seam(edges, [(cx - 54, 198), (cx - 64, 418), (cx - 138, 872)], thickness=1)
+        _draw_seam(edges, [(cx + 54, 198), (cx + 64, 418), (cx + 138, 872)], thickness=1)
+        for px0, px1 in ((-22, -52), (22, 52)):
+            _draw_seam(edges, [(cx + px0, 420), (cx + px1, 872)], thickness=1)
+            cv2.line(shadow_acc, (cx + px0, 420), (cx + px1, 872), 0.06, 6)
+        cv2.ellipse(shadow_acc, (cx, 178), (62, 40), 0, 0, 180, 0.14, -1)
 
     # Smooth 3D cylindrical volume shading inside the garment mask (bright center -> soft side falloff)
     dist = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
@@ -336,7 +336,7 @@ def prepare_fabric_redesign_inputs(
     shading = blueprint.shading_map
     if color_desc in ("light heather grey", "medium slate grey", "crisp off-white") or color_desc.startswith("pastel "):
         # Avoid over-brightening light/grey fabrics so they retain distinct tone & texture against studio white
-        shading = np.clip(shading * 0.92, 0.70, 0.96).astype(np.float32)
+        shading = np.clip(shading * 0.88, 0.68, 0.94).astype(np.float32)
 
     shaded = np.clip(tiled * shading[:, :, None], 0, 255)
     mask_alpha = cv2.GaussianBlur(np.array(blueprint.mask, dtype=np.float32) / 255.0, (9, 9), 0)[:, :, None]

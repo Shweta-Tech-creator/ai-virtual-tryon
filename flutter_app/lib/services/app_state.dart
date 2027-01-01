@@ -911,7 +911,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> useStudioClothInTryOn() async {
-    if (_logoImage != null && _customFinalClothImage == null) {
+    if (_logoImage != null) {
       await applyLogoToCloth();
     }
     final cloth = activeStudioClothForUse;

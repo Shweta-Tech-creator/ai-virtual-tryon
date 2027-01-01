@@ -107,13 +107,13 @@ def _strip_detached_footer_banner(logo_rgba: Image.Image) -> Image.Image:
     solidity = bottom_area / max(1, bh * bw)
     aspect = bw / max(1.0, float(bh))
     is_thin_footer = (
-        (y_gap1 + int(bys.min())) >= int(round(0.76 * h))
-        and bh <= max(32, int(round(0.14 * h)))
+        (y_gap1 + int(bys.min())) >= int(round(0.72 * h))
+        and bh <= max(32, int(round(0.16 * h)))
         and bw >= int(round(0.70 * w))
         and aspect >= 6.0
-        and solidity >= 0.68
+        and solidity >= 0.65
         and uh >= bh * 3
-        and upper_area >= int(bottom_area * 1.2)
+        and upper_area >= max(30, int(bottom_area * 0.25))
     )
     if not is_thin_footer:
         return logo_rgba

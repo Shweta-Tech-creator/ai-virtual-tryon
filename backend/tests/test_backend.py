@@ -1517,15 +1517,16 @@ class BackendApiTests(unittest.TestCase):
         self.assertLess(est_d["cy"], 195.0)
         self.assertAlmostEqual(est_d["cx"], 192.0, delta=6.0)
 
-        # 6. Detached black stock footer strip separated below main emblem is stripped cleanly
+        # 6. Detached black stock footer strip separated below even a thin flower emblem is stripped cleanly
         from logo_compositor import _strip_detached_footer_banner
 
         flower_with_footer = np.full((240, 200, 4), (0, 0, 0, 0), dtype=np.uint8)
-        flower_with_footer[10:120, 55:145] = [225, 30, 40, 255]  # flower emblem at top
-        flower_with_footer[222:236, 4:196] = [12, 12, 14, 255]   # black watermark footer bar at bottom
+        flower_with_footer[10:42, 82:124] = [225, 30, 40, 255]    # flower head (~1344 px)
+        flower_with_footer[42:118, 97:103] = [60, 160, 40, 255]   # thin stem (~456 px < footer area!)
+        flower_with_footer[222:236, 4:196] = [12, 12, 14, 255]    # black watermark footer bar (~2688 px)
         cleaned_flower = _strip_detached_footer_banner(Image.fromarray(flower_with_footer, mode="RGBA"))
-        self.assertLess(cleaned_flower.height, 130)
-        self.assertEqual(cleaned_flower.width, 90)
+        self.assertLess(cleaned_flower.height, 120)
+        self.assertEqual(cleaned_flower.width, 42)
 
 
 if __name__ == "__main__":
