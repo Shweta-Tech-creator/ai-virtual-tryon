@@ -101,17 +101,18 @@ def _measure_flat_torso_reference(
     g_cx = 0.5 * (gx0 + gx1)
 
     row_widths = fg_mask[gy0:gy1, gx0:gx1].sum(axis=1).astype(np.float32)
-    p92_w = float(np.percentile(row_widths, 92)) if row_widths.size else float(gw)
+    p_ref_w = float(np.percentile(row_widths, 92)) if row_widths.size else float(gw)
 
     y_sh_flat = float(gy0)
-    if category in ("upper_body", "dresses") and p92_w > 10:
-        # Locate true shoulder transition (~66% of garment width) so tall hoods above shoulders are skipped
-        sh_candidates = np.where(row_widths[: max(1, int(0.68 * gh))] >= 0.66 * p92_w)[0]
+    if category == "upper_body" and p_ref_w > 10:
+        # Locate true shoulder transition (~66% of garment width) so tall hoodie hoods above shoulders are skipped.
+        # Dresses start directly at shoulder straps/neckline gy0 (avoid jumping down onto wide cap sleeves).
+        sh_candidates = np.where(row_widths[: max(1, int(0.68 * gh))] >= 0.66 * p_ref_w)[0]
         if sh_candidates.size > 0:
             y_sh_flat = float(gy0 + int(sh_candidates[0]))
 
     sample_y0 = int(round(min(gy1 - 1, y_sh_flat + 0.08 * gh)))
-    sample_y1 = int(round(min(gy1, y_sh_flat + 0.40 * gh)))
+    sample_y1 = int(round(min(gy1, y_sh_flat + (0.28 * gh if category == "dresses" else 0.40 * gh))))
     central_widths = []
     cx_int = int(round(g_cx))
     for r in range(max(gy0, sample_y0), max(gy0 + 1, sample_y1)):
@@ -135,7 +136,11 @@ def _measure_flat_torso_reference(
         torso_w = float(gw) * 0.72
 
     torso_w = max(16.0, torso_w)
-    torso_h = max(torso_w * 1.15, float(gy1) - y_sh_flat)
+    if category == "dresses":
+        # Match shoulder-to-hip anatomical vertical span so dress chest/waist ratios align with worn keypoints.
+        torso_h = max(torso_w * 1.25, min(float(gy1) - y_sh_flat, max(torso_w * 1.48, 0.44 * float(gh))))
+    else:
+        torso_h = max(torso_w * 1.15, float(gy1) - y_sh_flat)
     return g_cx, y_sh_flat, torso_w, torso_h
 
 
@@ -438,22 +443,26 @@ def _estimate_logo_geometry(
     rel_box_x = (cx_flat - gx0) / gw_f
     rel_box_y = (cy_flat - y_sh_flat) / max(16.0, float(gy1) - y_sh_flat)
 
-    # For flared dresses without keypoints, measure worn bodice/waist width instead of widest hem
+    # For flared dresses without keypoints, measure worn bodice center & width instead of widest hem
     bodice_w = mw
+    bodice_cx = mx0 + 0.5 * mw
     if category == "dresses" and mh >= 40:
         row_spans = []
+        row_centers = []
         r0 = int(round(my0 + 0.14 * mh))
         r1 = int(round(min(height_m, my0 + 0.44 * mh)))
         for ry in range(max(0, r0), max(1, r1)):
             cols = np.where(cloth_mask[ry])[0]
             if cols.size >= 6:
                 row_spans.append(float(cols[-1] - cols[0] + 1))
+                row_centers.append(0.5 * (cols[0] + cols[-1]))
         if row_spans:
             bodice_w = float(np.median(row_spans))
+            bodice_cx = float(np.median(row_centers))
 
     torso_w_m = 0.72 * bodice_w if category != "dresses" else bodice_w
     torso_h_m = mh
-    est_cx = mx0 + rel_box_x * mw
+    est_cx = (bodice_cx + u_off * bodice_w) if category == "dresses" else (mx0 + rel_box_x * mw)
     est_cy = my0 + rel_box_y * mh
     scale_denom = torso_w_flat if category == "dresses" else gw_f
     scale_num = bodice_w if category == "dresses" else mw
@@ -638,7 +647,7 @@ def _locate_rendered_logo(
             match_cy = ry0 + (max_loc[1] + bh * 0.5) / pyr
             best_params = (match_cx, match_cy, cand_w_full, cand_h_full, cand_angle)
 
-    for s_mul in (0.34, 0.44, 0.56, 0.68, 0.80, 0.92, 1.05, 1.20, 1.36):
+    for s_mul in (0.26, 0.34, 0.44, 0.56, 0.68, 0.80, 0.92, 1.05, 1.20, 1.36):
         for d_ang in (-12.0, -6.0, 0.0, 6.0, 12.0):
             _eval_candidate(est_w * s_mul, est_h * s_mul, base_angle + d_ang)
 
@@ -849,10 +858,10 @@ def reproject_logo_onto_worn_garment(
     if match_score >= 0.34 and (rx1 - rx0) >= 8 and (ry1 - ry0) >= 8:
         sub_solid = solid_mask[ry0:ry1, rx0:rx1].astype(np.uint8)
         sub_cloth = cloth_mask[ry0:ry1, rx0:rx1]
-        dilated = cv2.dilate(sub_solid, np.ones((11, 11), np.uint8), iterations=1) > 0
+        dilated = cv2.dilate(sub_solid, np.ones((19, 19), np.uint8), iterations=1) > 0
         halo_ring = dilated & (alpha_raw[ry0:ry1, rx0:rx1] < 0.45) & sub_cloth
 
-        outer_clean = (cv2.dilate(dilated.astype(np.uint8), np.ones((17, 17), np.uint8)) > 0) & (~dilated) & sub_cloth
+        outer_clean = (cv2.dilate(dilated.astype(np.uint8), np.ones((21, 21), np.uint8)) > 0) & (~dilated) & sub_cloth
         if np.any(halo_ring) and np.sum(outer_clean) >= 20:
             clean_med = np.median(gen_rgb[ry0:ry1, rx0:rx1][outer_clean].astype(np.float32), axis=0)
             dist = np.linalg.norm(gen_rgb[ry0:ry1, rx0:rx1].astype(np.float32) - clean_med, axis=2)

@@ -166,6 +166,28 @@ def should_use_maskless_dress(person_seg: np.ndarray) -> bool:
     return not _person_has_wide_flared_trousers(person_seg)
 
 
+def _dwpose_to_openpose_keypoints(person_pose: dict | None) -> dict | None:
+    """Convert normalized DWPose candidate array `(18, 2)` into `(384, 512)` OpenPose dict."""
+    if not isinstance(person_pose, dict):
+        return None
+    bodies = person_pose.get("bodies") or {}
+    cand = bodies.get("candidate")
+    if cand is None:
+        return None
+    arr = np.asarray(cand, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[0] < 12 or arr.shape[1] < 2:
+        return None
+    pts: list[float] = []
+    for idx in range(18):
+        if idx < arr.shape[0]:
+            nx, ny = float(arr[idx, 0]), float(arr[idx, 1])
+            if 0.0 <= nx <= 1.0 and 0.0 <= ny <= 1.0:
+                pts.extend([nx * 384.0, ny * 512.0])
+                continue
+        pts.extend([-1.0, -1.0])
+    return {"pose_keypoints_2d": pts}
+
+
 def detect_garment_photo_type(pipeline, garment_pil: Image.Image) -> str:
     """
     Detect whether a garment upload is worn by a person ('model') or a standalone product/flat-lay ('flat-lay')
@@ -329,11 +351,15 @@ def _run_fashn_pipeline_job(
             )
 
             _abort_if_cancelled(job_id)
+            fashn_keypoints = _dwpose_to_openpose_keypoints(
+                getattr(output, "person_pose", None) or getattr(pipeline, "last_person_pose", None)
+            )
             final_img = apply_tryon_logo_preservation(
                 generated_pil=output.images[0],
                 garment_pil=garment_pil,
                 category=valid_cat,
                 logo_spec=logo_spec,
+                keypoints=fashn_keypoints,
                 parse_fn=lambda img: (
                     pipeline.hp_model.predict(
                         np.array(pipeline.pre_resize(img.convert("RGB"), allow_upsampling=False))

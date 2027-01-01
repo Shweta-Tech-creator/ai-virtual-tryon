@@ -431,7 +431,8 @@ class BackendApiTests(unittest.TestCase):
 
         seg_outdoor = np.zeros((864, 576), dtype=np.uint8)
         seg_outdoor[90:155, 268:308] = 1     # face
-        seg_outdoor[190:290, 256:320] = 3    # small tank top (~1.3% total)
+        seg_outdoor[190:260, 256:320] = 3    # small crop top
+        seg_outdoor[260:290, 260:316] = 16   # bare exposed midriff torso between crop top and shorts
         seg_outdoor[290:360, 250:326] = 6    # mini denim shorts (~1.1% total)
         seg_outdoor[360:770, 252:282] = 14   # right bare leg
         seg_outdoor[360:770, 294:324] = 14   # left bare leg (separated ankles)
@@ -439,6 +440,7 @@ class BackendApiTests(unittest.TestCase):
         self.assertFalse(fashn_vton_service.should_use_maskless_dress(seg_outdoor))
 
         img_outdoor = np.full((864, 576, 3), 215, dtype=np.uint8)
+        img_outdoor[260:290, 260:316] = 185  # bare midriff skin
         img_outdoor[290:360, 250:326] = 45   # dark blue denim shorts
         ca_out = create_clothing_agnostic_image(
             img_np=img_outdoor,
@@ -447,12 +449,43 @@ class BackendApiTests(unittest.TestCase):
             body_coverage="full",
             disable_masking=False,
         )
-        # Shorts + thigh/knee inner-leg gap are bridged cleanly into solid 127 gray (zero shorts V-notch)
+        # Bare midriff, shorts, and thigh/knee inner-leg gap are bridged cleanly into 127 gray
+        self.assertEqual(int(ca_out[275, 250, 0]), 127)
         self.assertEqual(int(ca_out[330, 288, 0]), 127)
         self.assertEqual(int(ca_out[480, 288, 0]), 127)
+        # Knee-height lower skirt fans into an A-line bell wider than slim thighs (x=228..348)
+        self.assertEqual(int(ca_out[560, 228, 0]), 127)
+        self.assertEqual(int(ca_out[560, 348, 0]), 127)
         # Patio gap between separated ankles below knees (~y=720) & shoes remain untouched
         self.assertEqual(int(ca_out[720, 288, 0]), 215)
         self.assertEqual(int(ca_out[795, 288, 0]), 215)
+
+        # DWPose normalized candidate dict converts cleanly to OpenPose (384, 512) pixels
+        dwpose = {
+            "bodies": {
+                "candidate": np.array(
+                    [
+                        [0.5, 0.14] if i == 0 else (
+                            [0.42, 0.24] if i == 2 else (
+                                [0.58, 0.24] if i == 5 else (
+                                    [0.45, 0.48] if i == 8 else (
+                                        [0.55, 0.48] if i == 11 else [-1.0, -1.0]
+                                    )
+                                )
+                            )
+                        )
+                        for i in range(18)
+                    ],
+                    dtype=np.float32,
+                )
+            }
+        }
+        op = fashn_vton_service._dwpose_to_openpose_keypoints(dwpose)
+        self.assertIsNotNone(op)
+        pts = op["pose_keypoints_2d"]
+        self.assertAlmostEqual(pts[2 * 2], 0.42 * 384.0, places=2)
+        self.assertAlmostEqual(pts[5 * 2 + 1], 0.24 * 512.0, places=2)
+        self.assertAlmostEqual(pts[11 * 2 + 1], 0.48 * 512.0, places=2)
 
     def test_refine_upper_shoulder_mask_covers_sleeveless_shoulder_skin(self):
         import numpy as np
@@ -779,6 +812,11 @@ class BackendApiTests(unittest.TestCase):
             polished = enforce_studio_background(Image.new("RGB", (768, 1024), (100, 100, 100)), bp)
             self.assertGreater(int(np.array(polished)[5, 5, 0]), 240)
 
+        light_grey = Image.fromarray(np.full((120, 120, 3), [196, 198, 202], dtype=np.uint8))
+        _, _, lg_prompt, lg_neg = prepare_fabric_redesign_inputs(light_grey, "dress")
+        self.assertIn("maintaining authentic", lg_prompt)
+        self.assertIn("two-piece", lg_neg)
+
     def test_logo_compositor_and_redesign_compose_endpoints(self):
         import io
         import numpy as np
@@ -931,7 +969,7 @@ class BackendApiTests(unittest.TestCase):
             torch_module=fake_torch,
         )
         self.assertEqual(out.size, (64, 64))
-        self.assertEqual(pipe.called_kwargs["strength"], 0.62)
+        self.assertEqual(pipe.called_kwargs["strength"], 0.56)
         self.assertIsNotNone(pipe.called_kwargs["callback"])
 
         # Also simulate newer/IP-Adapter pipeline where load_ip_adapter raises or succeeds with fallback
@@ -1431,6 +1469,39 @@ class BackendApiTests(unittest.TestCase):
             },
         )
         self.assertEqual(tiny_resp.status_code, 400)
+
+        # 5. A-line dress chest logo reprojection with DWPose keypoints places badge on bodice, not throat
+        from garment_templates import build_garment_blueprint
+        from logo_reprojector import _estimate_logo_geometry
+
+        dress_bp = build_garment_blueprint("dress")
+        dress_flat = np.full((1024, 768, 3), 250, dtype=np.uint8)
+        dress_flat[np.array(dress_bp.mask) > 0] = [195, 198, 204]
+        cloth_m = np.zeros((512, 384), dtype=bool)
+        cloth_m[120:220, 152:232] = True   # bodice
+        cloth_m[220:420, 120:264] = True   # flared dress skirt
+        kp_dress = [0.0] * 36
+        kp_dress[2 * 2], kp_dress[2 * 2 + 1] = 152.0, 125.0
+        kp_dress[5 * 2], kp_dress[5 * 2 + 1] = 232.0, 125.0
+        kp_dress[8 * 2], kp_dress[8 * 2 + 1] = 160.0, 235.0
+        kp_dress[11 * 2], kp_dress[11 * 2 + 1] = 224.0, 235.0
+        est_d = _estimate_logo_geometry(
+            garment_rgb=dress_flat,
+            logo_w_src=80,
+            logo_h_src=80,
+            x_norm=0.50,
+            y_norm=0.28,
+            scale_norm=0.14,
+            rotation_deg=0.0,
+            category="dresses",
+            width_m=384,
+            height_m=512,
+            keypoints={"pose_keypoints_2d": kp_dress},
+            cloth_mask=cloth_m,
+        )
+        self.assertGreater(est_d["cy"], 158.0)
+        self.assertLess(est_d["cy"], 195.0)
+        self.assertAlmostEqual(est_d["cx"], 192.0, delta=6.0)
 
 
 if __name__ == "__main__":

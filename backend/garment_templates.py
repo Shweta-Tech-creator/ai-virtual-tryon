@@ -195,22 +195,24 @@ def build_garment_blueprint(garment_type: str, width: int = 768, height: int = 1
         _draw_seam(edges, [(cx + 206, 672), (cx + 42, 680)], thickness=2)
 
     elif gtype == "dress":
-        # Fitted-waist A-line knee-length dress with cap sleeves & pleated skirt
+        # Fitted-waist A-line knee-length one-piece dress with cap sleeves & soft draped pleats
         outer = [
-            (cx - 82, 148), (cx - 168, 178), (cx - 212, 265), (cx - 146, 304),
-            (cx - 104, 286), (cx - 96, 425), (cx - 236, 875), (cx, 892),
-            (cx + 236, 875), (cx + 96, 425), (cx + 104, 286), (cx + 146, 304),
-            (cx + 212, 265), (cx + 168, 178), (cx + 82, 148),
+            (cx - 82, 148), (cx - 168, 178), (cx - 210, 265), (cx - 146, 304),
+            (cx - 104, 286), (cx - 102, 422), (cx - 236, 875), (cx, 892),
+            (cx + 236, 875), (cx + 102, 422), (cx + 104, 286), (cx + 146, 304),
+            (cx + 210, 265), (cx + 168, 178), (cx + 82, 148),
             (cx + 58, 196), (cx, 224), (cx - 58, 196),
         ]
         cv2.fillPoly(mask, [_poly(outer)], 255)
-        _draw_seam(edges, outer, thickness=3, closed=True)
-        # Waistline seam + skirt pleats
-        _draw_seam(edges, [(cx - 96, 425), (cx + 96, 425)], thickness=3)
-        for px0, px1 in ((-60, -145), (-22, -55), (22, 55), (60, 145)):
-            _draw_seam(edges, [(cx + px0, 432), (cx + px1, 875)], thickness=2)
-            cv2.line(shadow_acc, (cx + px0, 432), (cx + px1, 875), 0.12, 6)
-        cv2.ellipse(shadow_acc, (cx, 178), (64, 42), 0, 0, 180, 0.16, -1)
+        _draw_seam(edges, outer, thickness=2, closed=True)
+        # Gentle vertical princess seams & soft skirt folds (avoid hard horizontal waist bar cut)
+        _draw_seam(edges, [(cx - 56, 200), (cx - 64, 420), (cx - 140, 872)], thickness=1)
+        _draw_seam(edges, [(cx + 56, 200), (cx + 64, 420), (cx + 140, 872)], thickness=1)
+        _draw_seam(edges, [(cx - 94, 422), (cx, 430), (cx + 94, 422)], thickness=1)
+        for px0, px1 in ((-22, -55), (22, 55)):
+            _draw_seam(edges, [(cx + px0, 442), (cx + px1, 874)], thickness=1)
+            cv2.line(shadow_acc, (cx + px0, 442), (cx + px1, 874), 0.07, 6)
+        cv2.ellipse(shadow_acc, (cx, 178), (64, 42), 0, 0, 180, 0.14, -1)
 
     # Smooth 3D cylindrical volume shading inside the garment mask (bright center -> soft side falloff)
     dist = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
@@ -338,14 +340,25 @@ def prepare_fabric_redesign_inputs(
     init_img = Image.fromarray(np.clip(composed, 0, 255).astype(np.uint8), mode="RGB")
 
     pattern_phrase = "preserving exact fabric pattern, motif, weave and texture" if is_patterned else "rich realistic woven cloth texture and subtle seams"
+    tone_clause = (
+        f", maintaining authentic medium-value {color_desc} color clearly distinct from background without bleaching white"
+        if color_desc in ("light heather grey", "medium slate grey", "crisp off-white") or color_desc.startswith("pastel ")
+        else ""
+    )
+    dress_clause = (
+        ", continuous full-length one-piece dress silhouette with natural waist seam"
+        if blueprint.garment_type == "dress"
+        else ""
+    )
     extra = (style_note or "").strip()
     extra_clause = f", {extra}" if extra else ""
     prompt = (
         f"Clean studio flat-lay product photograph of one {color_desc} {blueprint.prompt_suffix}, "
-        f"{pattern_phrase}{extra_clause}, neatly tailored on pure white studio background, sharp stitching, high detail, 8k fashion catalog"
+        f"{pattern_phrase}{tone_clause}{dress_clause}{extra_clause}, neatly tailored on pure white studio background, sharp stitching, high detail, 8k fashion catalog"
     )
     negative_prompt = (
         "person, human body, model wearing, mannequin head, hands, legs, multiple clothes, collage, "
+        "two-piece, crop top and skirt, thick black belt, washed out bleached white, "
         "blurry, distorted seams, dark background, text watermark, low quality"
     )
     return init_img, blueprint, prompt, negative_prompt

@@ -932,6 +932,8 @@ class AppState extends ChangeNotifier {
     }
     _category = _selectedRedesignType.tryOnCategory;
     _engine = TryOnEngine.auto;
+    _garmentPhotoType = GarmentPhotoType.flatLay;
+    _fashnMaskMode = FashnMaskMode.auto;
     final logoNote = _logoImage != null ? ' with custom graphic print' : '';
     final extra = _redesignStyleNote.trim().isNotEmpty ? ' ${_redesignStyleNote.trim()}' : '';
     _garmentDescription = '${_selectedRedesignType.title}$extra$logoNote'.trim();

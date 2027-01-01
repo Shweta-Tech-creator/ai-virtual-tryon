@@ -1,6 +1,7 @@
 """Clothing-agnostic image creation."""
 
 import logging
+import math
 from typing import List, Optional
 
 import numpy as np
@@ -160,6 +161,148 @@ def _bridge_and_dilate_lower(
     )
 
 
+def _build_full_dress_agnostic_mask(
+    mask: np.ndarray,
+    seg_pred: np.ndarray,
+    labels_ids_dict: dict[str, int],
+    height_scale: float,
+) -> np.ndarray:
+    """
+    Build a dress-friendly agnostic mask for `body_coverage == "full"`:
+      1) Bridges crop-top / bare midriff / shorts waist gaps cleanly and gives torso
+         ~16px horizontal dress room without bleeding into open bent-elbow windows.
+      2) Shapes lower garment + thighs down to knee level (`max_bridge_y`) with a
+         monotonically flaring A-line bell so slim thighs/shorts never pinch an
+         A-line dress into a short mini-skort, while separated ankles and outer
+         studio walls stay untouched.
+    """
+    import cv2
+
+    h, w = seg_pred.shape[:2]
+    torso_core = np.isin(
+        seg_pred,
+        [
+            labels_ids_dict["top"],
+            labels_ids_dict["dress"],
+            labels_ids_dict["skirt"],
+            labels_ids_dict["pants"],
+            labels_ids_dict["belt"],
+            labels_ids_dict["torso"],
+        ],
+    )
+    arms_mask = (seg_pred == labels_ids_dict["arms"]) & mask
+
+    # Close narrow horizontal/vertical creases inside midriff & waist without bridging out to elbows
+    waist_close_v = max(11, int(round(28 * height_scale)) | 1)
+    waist_close_h = max(7, int(round(15 * height_scale)) | 1)
+    torso_closed = cv2.morphologyEx(
+        torso_core.astype(np.uint8),
+        cv2.MORPH_CLOSE,
+        np.ones((waist_close_v, waist_close_h), dtype=np.uint8),
+    ).astype(bool)
+
+    torso_h_pad = max(11, int(round(31 * height_scale)) | 1)
+    edge_pad = max(3, int(round(9 * height_scale)) | 1)
+    torso_dilated = dilate_mask(torso_closed, kernel=(edge_pad, torso_h_pad))
+    arms_dilated = dilate_mask(arms_mask, kernel=(edge_pad, edge_pad))
+    upper_and_core = torso_dilated | arms_dilated | dilate_mask(mask, kernel=(edge_pad, edge_pad))
+
+    lower_cloth_mask = np.isin(
+        seg_pred,
+        [labels_ids_dict["skirt"], labels_ids_dict["pants"], labels_ids_dict["belt"]],
+    )
+    lower_region = np.isin(
+        seg_pred,
+        [
+            labels_ids_dict["skirt"],
+            labels_ids_dict["pants"],
+            labels_ids_dict["belt"],
+            labels_ids_dict["dress"],
+            labels_ids_dict["legs"],
+        ],
+    )
+
+    lower_rows = np.where(lower_cloth_mask.sum(axis=1) >= 8)[0]
+    leg_rows = np.where((seg_pred == labels_ids_dict["legs"]).sum(axis=1) >= 8)[0]
+    dress_rows = np.where((seg_pred == labels_ids_dict["dress"]).sum(axis=1) >= 8)[0]
+    if len(lower_rows):
+        y_start = int(lower_rows[0])
+    elif len(leg_rows):
+        y_start = int(leg_rows[0])
+    elif len(dress_rows):
+        y_start = int(dress_rows[0] + 0.45 * (dress_rows[-1] - dress_rows[0]))
+    else:
+        y_start = h
+
+    cloth_only_rows = np.where(
+        np.isin(
+            seg_pred,
+            [labels_ids_dict["skirt"], labels_ids_dict["pants"], labels_ids_dict["dress"]],
+        ).any(axis=1)
+    )[0]
+    y_cloth_bot = int(cloth_only_rows[-1]) if len(cloth_only_rows) else y_start
+    y_leg_bot = int(leg_rows[-1]) if len(leg_rows) else y_cloth_bot
+    bridge_end = min(
+        h - 1,
+        max(y_cloth_bot, y_start + int(round(0.72 * max(0, y_leg_bot - y_start)))),
+    )
+
+    lower_apron = mask.copy()
+    if y_start <= bridge_end:
+        span_h = max(1, bridge_end - y_start)
+        hip_end = min(bridge_end, y_start + max(10, int(round(0.20 * span_h))))
+        hip_widths = []
+        hip_centers = []
+        for ry in range(y_start, hip_end + 1):
+            cols = np.where(lower_region[ry])[0]
+            if cols.size >= 4:
+                hip_widths.append(float(cols[-1] - cols[0] + 1))
+                hip_centers.append(0.5 * (cols[0] + cols[-1]))
+
+        if hip_widths:
+            hip_half_w = 0.5 * float(np.percentile(hip_widths, 75))
+            cx_hip = float(np.median(hip_centers))
+        else:
+            hip_half_w = 24.0 * height_scale
+            cx_hip = 0.5 * w
+
+        for ry in range(y_start, bridge_end + 1):
+            cols = np.where(lower_region[ry])[0]
+            if cols.size >= 2:
+                rl, rr = float(cols[0]), float(cols[-1])
+                row_cx = 0.65 * (0.5 * (rl + rr)) + 0.35 * cx_hip
+                row_hw = 0.5 * (rr - rl + 1.0)
+            else:
+                row_cx = cx_hip
+                row_hw = hip_half_w
+
+            t = (ry - y_start) / float(span_h)
+            flare_out = min((14.0 + 20.0 * t) * height_scale, max(14.0 * height_scale, 0.88 * hip_half_w))
+            target_hw = max(
+                row_hw + 5.0 * height_scale,
+                min(hip_half_w + flare_out, row_hw + 36.0 * height_scale),
+            )
+            lx = max(0, int(math.floor(row_cx - target_hw)))
+            rx = min(w - 1, int(math.ceil(row_cx + target_hw)))
+            lower_apron[ry, lx : rx + 1] = True
+
+        v_close_h = max(15, int(round(72 * height_scale)) | 1)
+        lower_apron[y_start : bridge_end + 1] = cv2.morphologyEx(
+            lower_apron[y_start : bridge_end + 1].astype(np.uint8),
+            cv2.MORPH_CLOSE,
+            np.ones((v_close_h, 5), dtype=np.uint8),
+        ).astype(bool)
+
+    combined = upper_and_core | lower_apron
+    return asymmetric_dilate_mask(
+        combined,
+        right=0,
+        left=0,
+        up=max(4, int(round(10 * height_scale))),
+        down=max(2, int(round(6 * height_scale))),
+    )
+
+
 def create_clothing_agnostic_image(
     img_np: np.ndarray,
     seg_pred: np.ndarray,
@@ -220,51 +363,11 @@ def create_clothing_agnostic_image(
     if body_coverage == "lower":
         ca_mask = _bridge_and_dilate_lower(mask, mask, y_start=0, height_scale=height_scale)
     elif body_coverage == "full":
-        lower_region = np.isin(
-            seg_pred,
-            [
-                labels_ids_dict["skirt"],
-                labels_ids_dict["pants"],
-                labels_ids_dict["belt"],
-                labels_ids_dict["dress"],
-                labels_ids_dict["legs"],
-            ],
-        )
-        lower_rows = np.where(lower_cloth_mask.sum(axis=1) >= 8)[0]
-        leg_rows = np.where((seg_pred == labels_ids_dict["legs"]).sum(axis=1) >= 8)[0]
-        dress_rows = np.where((seg_pred == labels_ids_dict["dress"]).sum(axis=1) >= 8)[0]
-        if len(lower_rows):
-            y_start = int(lower_rows[0])
-        elif len(leg_rows):
-            y_start = int(leg_rows[0])
-        elif len(dress_rows):
-            y_start = int(dress_rows[0] + 0.45 * (dress_rows[-1] - dress_rows[0]))
-        else:
-            y_start = seg_pred.shape[0]
-
-        cloth_only_rows = np.where(
-            np.isin(
-                seg_pred,
-                [
-                    labels_ids_dict["skirt"],
-                    labels_ids_dict["pants"],
-                    labels_ids_dict["dress"],
-                ],
-            ).any(axis=1)
-        )[0]
-        y_cloth_bot = int(cloth_only_rows[-1]) if len(cloth_only_rows) else y_start
-        y_leg_bot = int(leg_rows[-1]) if len(leg_rows) else y_cloth_bot
-        max_bridge_y = max(
-            y_cloth_bot,
-            y_start + int(round(0.72 * max(0, y_leg_bot - y_start))),
-        )
-        ca_mask = _bridge_and_dilate_lower(
-            mask,
-            lower_region,
-            y_start=y_start,
+        ca_mask = _build_full_dress_agnostic_mask(
+            mask=mask,
+            seg_pred=seg_pred,
+            labels_ids_dict=labels_ids_dict,
             height_scale=height_scale,
-            max_bridge_y=max_bridge_y,
-            skirt_flare_pad=max(9, int(round(18 * height_scale))),
         )
     else:
         bounded_mask = create_bounded_mask(mask)

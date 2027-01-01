@@ -38,6 +38,7 @@ class PipelineOutput:
     """Pipeline output container."""
 
     images: List[Image.Image]
+    person_pose: Optional[dict] = None
 
 
 class TryOnPipeline:
@@ -314,6 +315,7 @@ class TryOnPipeline:
 
         # Pose detection (DWPose expects BGR)
         person_pose = self.pose_model(person_image_np[..., ::-1])
+        self.last_person_pose = person_pose
         garment_pose = (
             get_dummy_dw_keypoints()
             if garment_photo_type == "flat-lay"
@@ -408,4 +410,4 @@ class TryOnPipeline:
 
         self.logger.info(f"Generated {len(images)} images")
 
-        return PipelineOutput(images=images)
+        return PipelineOutput(images=images, person_pose=person_pose)
