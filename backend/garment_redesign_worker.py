@@ -174,8 +174,8 @@ def run_controlnet_redesign_pipeline(
     base_kwargs = {
         "image": init_img,
         "control_image": control_image,
-        "strength": 0.58 if ip_ready else 0.52,
-        "controlnet_conditioning_scale": 0.64,
+        "strength": 0.56 if ip_ready else 0.52,
+        "controlnet_conditioning_scale": 0.55,
         "guidance_scale": 6.5,
         "num_inference_steps": total_steps,
         "generator": generator,

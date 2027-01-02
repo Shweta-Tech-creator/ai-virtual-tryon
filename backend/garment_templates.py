@@ -80,82 +80,89 @@ def build_garment_blueprint(garment_type: str, width: int = 768, height: int = 1
     cx = width // 2
 
     if gtype == "tshirt":
-        # Crew-neck relaxed boxy T-shirt centered nicely
+        # Relaxed crew-neck short-sleeve T-shirt with balanced shoulder/chest proportions
         outer = [
-            (cx - 88, 178), (cx - 190, 210), (cx - 302, 355), (cx - 232, 438),
-            (cx - 168, 378), (cx - 176, 848), (cx + 176, 848), (cx + 168, 378),
-            (cx + 232, 438), (cx + 302, 355), (cx + 190, 210), (cx + 88, 178),
+            (cx - 86, 198), (cx - 194, 224), (cx - 306, 368), (cx - 238, 444),
+            (cx - 176, 386), (cx - 182, 792), (cx + 182, 792), (cx + 176, 386),
+            (cx + 238, 444), (cx + 306, 368), (cx + 194, 224), (cx + 86, 198),
         ]
         cv2.fillPoly(mask, [_poly(outer)], 255)
-        # Scooped front neck cutout stays lightly shaded inside collar
-        cv2.ellipse(mask, (cx, 178), (82, 42), 0, 0, 180, 255, -1)
-        # Silhouette contour
-        _draw_seam(edges, outer, thickness=3, closed=True)
+        cv2.ellipse(mask, (cx, 198), (82, 42), 0, 0, 180, 255, -1)
+        _draw_seam(edges, outer, thickness=2, closed=True)
         # Ribbed crew neck collar band
-        cv2.ellipse(edges, (cx, 178), (84, 52), 0, 0, 180, 255, 3, cv2.LINE_AA)
-        cv2.ellipse(edges, (cx, 178), (74, 38), 0, 0, 180, 255, 2, cv2.LINE_AA)
-        # Sleeve seams & bottom stitch
-        _draw_seam(edges, [(cx - 186, 212), (cx - 168, 378)], thickness=2)
-        _draw_seam(edges, [(cx + 186, 212), (cx + 168, 378)], thickness=2)
-        _draw_seam(edges, [(cx - 174, 832), (cx + 174, 832)], thickness=2)
-        # Neck interior shadow
-        cv2.ellipse(shadow_acc, (cx, 178), (80, 46), 0, 0, 180, 0.22, -1)
+        cv2.ellipse(edges, (cx, 198), (82, 50), 0, 0, 180, 255, 2, cv2.LINE_AA)
+        cv2.ellipse(edges, (cx, 198), (72, 36), 0, 0, 180, 255, 1, cv2.LINE_AA)
+        # Sleeve seams & bottom hem stitch
+        _draw_seam(edges, [(cx - 192, 226), (cx - 176, 386)], thickness=1)
+        _draw_seam(edges, [(cx + 192, 226), (cx + 176, 386)], thickness=1)
+        _draw_seam(edges, [(cx - 180, 776), (cx + 180, 776)], thickness=1)
+        cv2.ellipse(shadow_acc, (cx, 198), (78, 44), 0, 0, 180, 0.22, -1)
 
     elif gtype == "shirt":
-        # Long-sleeve button-down dress shirt with pointed collar, cuffs, curved hem
+        # Tailored button-down collared long-sleeve dress shirt with waist taper & curved shirttail hem
         outer = [
-            (cx - 76, 152), (cx - 184, 196), (cx - 328, 695), (cx - 266, 725),
-            (cx - 172, 358), (cx - 168, 864), (cx - 90, 882), (cx, 888),
-            (cx + 90, 882), (cx + 168, 864), (cx + 172, 358), (cx + 266, 725),
-            (cx + 328, 695), (cx + 184, 196), (cx + 76, 152),
+            (cx - 72, 186), (cx - 182, 224), (cx - 322, 680), (cx - 266, 708),
+            (cx - 176, 370), (cx - 162, 560), (cx - 172, 764), (cx - 105, 782),
+            (cx, 788), (cx + 105, 782), (cx + 172, 764), (cx + 162, 560),
+            (cx + 176, 370), (cx + 266, 708), (cx + 322, 680), (cx + 182, 224),
+            (cx + 72, 186),
         ]
         cv2.fillPoly(mask, [_poly(outer)], 255)
-        _draw_seam(edges, outer, thickness=3, closed=True)
-        # Pointed collar flaps
-        _draw_seam(edges, [(cx - 76, 152), (cx - 95, 224), (cx - 16, 238), (cx, 192)], thickness=3)
-        _draw_seam(edges, [(cx + 76, 152), (cx + 95, 224), (cx + 16, 238), (cx, 192)], thickness=3)
-        # Placket + buttons
-        _draw_seam(edges, [(cx - 14, 212), (cx - 14, 884)], thickness=2)
-        _draw_seam(edges, [(cx + 14, 212), (cx + 14, 884)], thickness=2)
-        for by in range(258, 840, 108):
-            cv2.circle(edges, (cx, by), 7, 255, 2, cv2.LINE_AA)
-        # Armholes & sleeve cuffs
-        _draw_seam(edges, [(cx - 182, 198), (cx - 172, 358)], thickness=2)
-        _draw_seam(edges, [(cx + 182, 198), (cx + 172, 358)], thickness=2)
-        _draw_seam(edges, [(cx - 318, 660), (cx - 258, 688)], thickness=2)
-        _draw_seam(edges, [(cx + 318, 660), (cx + 258, 688)], thickness=2)
-        cv2.ellipse(shadow_acc, (cx, 165), (68, 34), 0, 0, 180, 0.24, -1)
+        _draw_seam(edges, outer, thickness=2, closed=True)
+        # Open spread collar wings meeting cleanly at top collar button + back collar band
+        cv2.ellipse(edges, (cx, 186), (66, 30), 0, 0, 180, 255, 1, cv2.LINE_AA)
+        _draw_seam(edges, [(cx - 70, 186), (cx - 82, 248), (cx - 8, 232), (cx, 224)], thickness=2)
+        _draw_seam(edges, [(cx + 70, 186), (cx + 82, 248), (cx + 8, 232), (cx, 224)], thickness=2)
+        # Subtle center placket & small realistic buttons
+        _draw_seam(edges, [(cx - 12, 228), (cx - 12, 786)], thickness=1)
+        _draw_seam(edges, [(cx + 12, 228), (cx + 12, 786)], thickness=1)
+        for by in range(238, 760, 98):
+            cv2.circle(edges, (cx, by), 4, 255, 1, cv2.LINE_AA)
+        # Curved armholes, barrel cuffs, and subtle left-chest pocket
+        _draw_seam(edges, [(cx - 180, 226), (cx - 170, 300), (cx - 176, 370)], thickness=1)
+        _draw_seam(edges, [(cx + 180, 226), (cx + 170, 300), (cx + 176, 370)], thickness=1)
+        _draw_seam(edges, [(cx - 310, 646), (cx - 256, 672)], thickness=1)
+        _draw_seam(edges, [(cx + 310, 646), (cx + 256, 672)], thickness=1)
+        _draw_seam(
+            edges,
+            [(cx + 58, 336), (cx + 130, 336), (cx + 130, 408), (cx + 94, 422), (cx + 58, 408)],
+            thickness=1,
+            closed=True,
+        )
+        # Realistic interior collar crescent shadow & subtle vertical placket shading
+        cv2.ellipse(shadow_acc, (cx, 188), (62, 28), 0, 0, 180, 0.28, -1)
+        cv2.line(shadow_acc, (cx - 12, 228), (cx - 12, 784), 0.06, 4)
 
     elif gtype == "hoodie":
-        # Heavyweight hoodie with hood above shoulders, drawcords, ribbed cuffs, kangaroo pocket
+        # Heavyweight relaxed pullover hoodie with hood, drawcords, ribbed cuffs, kangaroo pocket
         outer = [
-            (cx - 102, 194), (cx - 200, 228), (cx - 332, 685), (cx - 266, 712),
-            (cx - 178, 390), (cx - 188, 858), (cx + 188, 858), (cx + 178, 390),
-            (cx + 266, 712), (cx + 332, 685), (cx + 200, 228), (cx + 102, 194),
+            (cx - 100, 196), (cx - 204, 228), (cx - 328, 668), (cx - 264, 694),
+            (cx - 182, 392), (cx - 190, 826), (cx + 190, 826), (cx + 182, 392),
+            (cx + 264, 694), (cx + 328, 668), (cx + 204, 228), (cx + 100, 196),
         ]
         hood = [
-            (cx - 102, 194), (cx - 118, 128), (cx - 72, 74), (cx, 64),
-            (cx + 72, 74), (cx + 118, 128), (cx + 102, 194),
+            (cx - 100, 196), (cx - 114, 134), (cx - 70, 82), (cx, 72),
+            (cx + 70, 82), (cx + 114, 134), (cx + 100, 196),
         ]
         cv2.fillPoly(mask, [_poly(outer)], 255)
         cv2.fillPoly(mask, [_poly(hood)], 255)
-        _draw_seam(edges, outer, thickness=3, closed=True)
-        _draw_seam(edges, hood, thickness=3, closed=False)
+        _draw_seam(edges, outer, thickness=2, closed=True)
+        _draw_seam(edges, hood, thickness=2, closed=False)
         # Hood neckline overlap + drawstrings
-        cv2.ellipse(edges, (cx, 178), (94, 62), 0, 0, 180, 255, 3, cv2.LINE_AA)
-        _draw_seam(edges, [(cx - 28, 222), (cx - 32, 355)], thickness=3)
-        _draw_seam(edges, [(cx + 28, 222), (cx + 32, 355)], thickness=3)
+        cv2.ellipse(edges, (cx, 182), (92, 58), 0, 0, 180, 255, 2, cv2.LINE_AA)
+        _draw_seam(edges, [(cx - 28, 224), (cx - 32, 352)], thickness=2)
+        _draw_seam(edges, [(cx + 28, 224), (cx + 32, 352)], thickness=2)
         # Ribbed waist band & sleeve cuffs
-        _draw_seam(edges, [(cx - 186, 800), (cx + 186, 800)], thickness=2)
-        _draw_seam(edges, [(cx - 318, 642), (cx - 254, 668)], thickness=2)
-        _draw_seam(edges, [(cx + 318, 642), (cx + 254, 668)], thickness=2)
+        _draw_seam(edges, [(cx - 188, 768), (cx + 188, 768)], thickness=1)
+        _draw_seam(edges, [(cx - 314, 626), (cx - 252, 650)], thickness=1)
+        _draw_seam(edges, [(cx + 314, 626), (cx + 252, 650)], thickness=1)
         # Kangaroo pocket
         pocket = [
-            (cx - 108, 620), (cx - 144, 715), (cx - 134, 790),
-            (cx + 134, 790), (cx + 144, 715), (cx + 108, 620),
+            (cx - 108, 594), (cx - 144, 686), (cx - 134, 758),
+            (cx + 134, 758), (cx + 144, 686), (cx + 108, 594),
         ]
-        _draw_seam(edges, pocket, thickness=2, closed=True)
-        cv2.ellipse(shadow_acc, (cx, 160), (76, 54), 0, 0, 360, 0.25, -1)
+        _draw_seam(edges, pocket, thickness=1, closed=True)
+        cv2.ellipse(shadow_acc, (cx, 162), (74, 52), 0, 0, 360, 0.25, -1)
         cv2.fillPoly(shadow_acc, [_poly(pocket)], 0.08)
 
     elif gtype == "pant":
@@ -262,8 +269,13 @@ def _extract_fabric_sample_and_color(source_pil: Image.Image) -> tuple[np.ndarra
     if crop.size < 64:
         crop = rgb[y0 : y1 + 1, x0 : x1 + 1]
 
-    # Build a mirror-tiled swatch so repeating fabric fills cleanly without border seams
-    swatch = cv2.resize(crop, (192, 192), interpolation=cv2.INTER_AREA)
+    # Square center crop preserves fabric pattern aspect ratio (no squashed stripes or checks)
+    ch, cw = crop.shape[:2]
+    side = max(16, min(ch, cw))
+    sy = (ch - side) // 2
+    sx = (cw - side) // 2
+    sq_crop = crop[sy : sy + side, sx : sx + side]
+    swatch = cv2.resize(sq_crop, (192, 192), interpolation=cv2.INTER_AREA)
     mir_h = np.concatenate([swatch, swatch[:, ::-1, :]], axis=1)
     seamless_tile = np.concatenate([mir_h, mir_h[::-1, :, :]], axis=0)  # 384x384
 
@@ -275,7 +287,7 @@ def _extract_fabric_sample_and_color(source_pil: Image.Image) -> tuple[np.ndarra
     med_h = float(np.median(hsv[:, :, 0])) * 2.0  # 0..360 deg
 
     std_luma = float(np.std(cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)))
-    is_patterned = std_luma >= 22.0 or float(np.std(hsv[:, :, 0])) >= 18.0
+    is_patterned = std_luma >= 14.0 or float(np.std(hsv[:, :, 0])) >= 16.0
 
     if med_v < 52:
         color_desc = "deep charcoal black" if med_v > 28 else "jet black"
